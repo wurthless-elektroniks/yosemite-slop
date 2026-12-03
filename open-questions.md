@@ -81,7 +81,30 @@ One emulation comment says Mac OS 9 writes SETUP_CNTL = 0. Another says it
 sets TEXTURE_ST_DIRECT (bit 9). Re-check the RAVE engine's context emit
 before relying on either.
 
-### 9. Config mirror writability
+### 9. GMC bits 28–30: loads or switches
+
+- **Manual [M]:** WR_MSK_DIS "sets" the write masks to 0xFFFFFFFF.
+- **Driver [D]:** Mac OS 9's text highlight sends a GMC with bits 28 and 30
+  set, then writes CLR_CMP_* and DP_WRITE_MASK, and needs them to apply.
+- **Emulation [A]:** writing the GMC loads CLR_CMP_CNTL = 0 and CLR_CMP_MSK =
+  0xFFFFFFFF (bit 28), AUX_SC_CNTL = 0 (bit 29) and DP_WRITE_MASK =
+  0xFFFFFFFF (bit 30). The CLR_CMP_MSK reset is inferred from the highlight
+  sequence alone.
+
+**Test:** set DP_WRITE_MASK, CLR_CMP_CNTL, CLR_CMP_MSK, the compare colours
+and AUX_SC_CNTL to known values, write the GMC with bits 28–30 set, and read
+them all back. Then write a mask after the GMC and check that a fill obeys it.
+
+### 10. Z_PITCH_C bit 0
+
+- **86Box [8]:** bit 0 of the pitch is ignored.
+- **Real card [H]:** Mac OS X's Chess draws cleanly with Z_PITCH_C = 0x2F,
+  which only works if the pitch is 47 × 8. Settled in favour of using bit 0.
+
+How many bits the field has isn't known. The emulation takes 10, like the
+DST_PITCH_OFFSET pitch field.
+
+### 11. Config mirror writability
 
 The manual calls MMIO 0x0F00–0x0FFF read-only. But Mac OS X sets bus-master
 enable by writing 0x0F04.
@@ -127,6 +150,10 @@ the mirror.
 - SCALE_PITCH units, 0x1A20 as the scaler source format, and blending only
   when MISC_3D_STATE_CNTL_REG sets a blend function.
 
+- CLR_CMP_MSK being reset by GMC bit 28 (see contradiction 9).
+- The 3D context copies 0x1C80–0x1C8C loading the 2D registers, and 2D writes
+  not reaching the context copies.
+
 **3D engine**
 
 - Float colour components in vertex formats as 0.0–1.0.
@@ -139,6 +166,9 @@ the mirror.
 - The TEX_CNTL_C bit 13 name. Its effect is confirmed on hardware.
 - Sample position (pixel centre), the fill rule (top-left) and LOD
   computation.
+- The setup engine's subpixel precision. Snapping positions to 1/16 pixel
+  made no difference to anything tested, so the emulation uses full float
+  positions.
 
 ## Not emulated at all
 
@@ -151,6 +181,9 @@ These are worth characterising on hardware if anyone has the time.
   programs RED_X_INC … ALPHA_START (0x1A40–0x1A6C) and a trigger that hasn't
   been decoded.
 - Trapezoid and small-text GUI primitives, and the NEXT_CHAR packet.
+- Colour compare function 7 (CMP_EQ_FLIP) and CLR_CMP_SRC values 2 ("Src and
+  Dst") and 3 (HILITE). Their exact behaviour isn't documented.
+- The DP_CNTL trapezoid, polyline and anti-aliasing bits.
 - Scaler blocks: source tiling, the source start phase when filtering, YUV
   sources.
 - WAIT_UNTIL actually stalling.
@@ -184,3 +217,9 @@ fair game; these are the ones that matter most for an emulator.
     CI4 nibble order.
 12. Write 3D context registers with SCALE_3D_FN = 0 and read them back, to see
     which are protected.
+13. GMC bits 28–30: which registers they load, and whether writes after the
+    GMC apply (contradiction 9).
+14. Write DST_PITCH_OFFSET_C / DP_GUI_MASTER_CNTL_C / SC_*_C and read the 2D
+    registers back, and the reverse.
+15. Colour compare HILITE and CMP_EQ_FLIP: fill a rectangle holding two known
+    colours with each mode and read VRAM back.

@@ -27,9 +27,9 @@ Type 0 packets beforehand.
 | 0x1BC8 | SOLID_COLOR | [D] |
 | 0x1BCC | WINDOW_XY_OFFSET | [D] |
 | 0x1BD4 | SETUP_CNTL_PM4 | [D] |
-| 0x1C80 | DST_PITCH_OFFSET_C | [M] |
-| 0x1C84 | DP_GUI_MASTER_CNTL_C | [M] |
-| 0x1C88 / 0x1C8C | SC_TOP_LEFT_C / SC_BOTTOM_RIGHT_C | [M] |
+| 0x1C80 | DST_PITCH_OFFSET_C (also loads the 2D DST_PITCH_OFFSET) | [M] |
+| 0x1C84 | DP_GUI_MASTER_CNTL_C (also loads the 2D GMC) | [M] |
+| 0x1C88 / 0x1C8C | SC_TOP_LEFT_C / SC_BOTTOM_RIGHT_C (also load the 2D scissor) | [M] |
 | 0x1C90 | Z_OFFSET_C | [D] |
 | 0x1C94 | Z_PITCH_C | [D] |
 | 0x1C98 | Z_STEN_CNTL_C | [D] |
@@ -48,6 +48,10 @@ Type 0 packets beforehand.
 | 0x1D38 / 0x1D3C | PRIM / SEC_TEXTURE_BORDER_COLOR_C | [D] |
 | 0x1D40 | STEN_REF_MASK_C | [D] |
 | 0x1D44 | PLANE_3D_MASK_C (feeds DP_WRITE_MSK) | [M] |
+
+Writes to 0x1C80–0x1C8C also load the 2D engine's destination, GUI master
+control and scissor. Mac OS X sets up its 2D blits through them alone **[D]**.
+See [2d-engine.md](2d-engine.md).
 
 > **Write protection [M]:** MISC_3D_STATE_CNTL_REG SCALE_3D_FN (bits 9:8) is 0
 > at reset. While it's 0, many 3D, scaler and setup registers are **not
@@ -484,8 +488,17 @@ in 31:24.
 
 `Z_OFFSET_C` 0x1C90 is the buffer base.
 
-`Z_PITCH_C` 0x1C94 is the pitch in units of 8 pixels. Bit 0 is ignored. Bit 16
-means a tiled Z buffer.
+`Z_PITCH_C` 0x1C94 is the pitch in units of 8 pixels, **including bit 0**
+**[H]**. Bit 16 means a tiled Z buffer.
+
+86Box ignores bit 0 of the pitch **[8]**. That's wrong for the Mac OS X GL
+driver, which uses odd pitches **[D]**. Chess in a window 374 pixels wide gets
+Z_PITCH_C = 0x2F (376 pixels), matching its colour buffer, and clears the Z
+buffer at that pitch. Read at 368 pixels instead, the two pixels past the end
+of every cleared row land inside the window, 8 pixels further along on each
+row and wrapping every 46 rows. They keep a Z of 0, reject everything drawn
+there, and show as dashed lines along the board. The real card shows none.
+The emulation now takes 10 bits of pitch.
 
 Z values are the interpolated vertex Z (0–1) scaled to the buffer's range
 **[A]**.

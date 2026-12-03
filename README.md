@@ -12,6 +12,8 @@ emulation development community at large (hi MAME and DingusPPC devs).
 Claude analyzed the following to generate this:
 
 - ATI's RAGE 128 VR/GL Register Reference Manual (RRG-G04100-C)
+- ATI's RAGE 128 PRO Register Reference Guide (RRG-G04500-C), for the colour
+  compare and datapath registers
 - 86Box's Rage 128 emulation
 - The X.Org r128, Linux aty128fb, Linux r128 DRM and Mesa r128 drivers
 - ATI's "Rage 128 driver 1.02" CD for Windows 9x/NT4/2000/XP, including
@@ -52,6 +54,7 @@ Every non-obvious fact carries one or more of these tags:
 | Tag | Meaning |
 |-----|---------|
 | **[M]** | ATI *RAGE 128 VR/GL Register Reference Manual*, P/N RRG-G04100-C rev 0.02, Jan 1999 (eng. doc rev 2.238, 300 pp). Official, but it covers config/PLL/pixel cache, PCI/AGP, VGA, CRTC/DAC/memory controller, the 2D engine and misc. **The 3D/scaler, CCE and video/DVD chapters are missing.** So it has no PM4 packet formats, no CCE (0x1000–0x13FF) registers and few 3D registers. |
+| **[P]** | ATI *RAGE 128 PRO Register Reference Guide*, P/N RRG-G04500-C rev 1.01, Jan 2000 (on bitsavers). Official, but written for the Rage 128 Pro, so check it against [M] where both cover a register. Its bus mastering section is empty. |
 | **[D]** | Seen in a shipping driver: disassembly of ATI's Mac OS 9 / Mac OS X / Windows drivers, or the X.Org r128, Linux aty128fb and r128 DRM sources. "Drivers do this" does not mean "hardware requires this". |
 | **[8]** | Taken from 86Box's Rage 128 implementation (`vid_ati_rage128*.c`), which was checked against games on real cards. |
 | **[H]** | Compared against a real card (rendering compared side by side on real hardware). |
@@ -66,7 +69,7 @@ Where two sources disagree, both are given and the disagreement is listed in
 |------|----------|
 | [pci-and-apertures.md](pci-and-apertures.md) | Variants and IDs, PCI config and capabilities, BARs, register map regions, linear/register apertures, endian swappers, MM_INDEX, SURFACE windows and the tile layout, VGA banking |
 | [display.md](display.md) | CRTC timing, pixel formats, flips, PLL, DAC/palette, hardware cursor, overlay scaler, interrupts, DDC / GPIO_MONID / I2C engine |
-| [2d-engine.md](2d-engine.md) | GUI master control, datatypes, brushes, ROP3, scissors, colour compare, rectangles, blits, host data, Bresenham lines, the scaler registers, GUI DMA |
+| [2d-engine.md](2d-engine.md) | How it differs from the mach64, GUI master control, datatypes, brushes, ROP3, scissors, colour compare, rectangles, blits, host data, Bresenham lines, the scaler registers, GUI DMA |
 | [cce-pm4.md](cce-pm4.md) | The CCE command processor: modes, FIFO, ring and indirect buffers, bus mastering through AGP / PCI GART, packet types 0–3, every Type 3 opcode seen and its payload |
 | [3d-engine.md](3d-engine.md) | 3D context registers, vertex formats, primitive walking, setup (shading, culling, perspective), texture units, formats and mip layout, filtering, combiners, fog, alpha test, Z/stencil, blending, keys, stipple |
 | [mac-drivers.md](mac-drivers.md) | How Mac OS 9 (ROM ndrv, ATI Graphics Accelerator, RAVE engine) and Mac OS X 10.4 drive the card, and the Apple OEM option ROM |
@@ -110,10 +113,13 @@ The source for these notes:
 - notes kept while disassembling the Mac OS 9 "ATI Rage 128 3D Accelerator"
   RAVE extension (PEF, built 2002-09-03);
 - the register manual cited above;
-- testing Unreal (RAVE) and Nanosaur under Mac OS 9 against a real card.
+- testing Unreal (RAVE) and Nanosaur under Mac OS 9, and Chess (OpenGL) under
+  Mac OS X, against a real card.
 
 The emulation boots Mac OS 9 to the desktop with 2D and RAVE 3D acceleration,
 on both the B&W G3 driver and MAME's Beige G3 (through a PCI slot patch). It
 also handles a lot of behaviour seen from the Mac OS X 10.4 ATIRage128 kext,
-GL, 2D and DVD drivers (1.4.4). Those notes are marked [D], since how well
-OS X runs wasn't the focus.
+GL, 2D and DVD drivers (1.4.4). Mac OS X boots to the desktop with 2D
+acceleration, and Chess's OpenGL board renders the same as on a real card.
+Most Mac OS X notes are still marked [D], since how well OS X runs wasn't the
+main focus.

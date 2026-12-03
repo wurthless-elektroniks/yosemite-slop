@@ -58,6 +58,25 @@ All of its drawing goes through CCE packets via the resource manager.
 - **Transparent blits** use TRANS_BITBLT with CLR_CMP_CNTL = 0x0100_0005, keyed
   on the port's background colour. The GMC leaves CLR_CMP_CNTL_DIS clear. The
   compare stays enabled for following packets.
+- **Text highlight** (seen when editing an icon name in the Finder). QuickDraw
+  draws the text itself, pixel by pixel through the aperture. The accelerator
+  then swaps the background (white) and highlight colours with four
+  CNTL_PAINT_MULTI fills over the box, using the alpha byte (not displayed at
+  32 bpp) as a scratch tag. Each sends a GMC of 0x72F0_36D0 (the last one
+  0x32F0_36D0), then the compare and mask registers it uses, in the same
+  indirect buffer:
+
+  | # | CLR_CMP_CNTL | Compare colour | CLR_CMP_MSK | Brush | DP_WRITE_MASK | Effect |
+  |---|---|---|---|---|---|---|
+  | 1 | 0x500 (draw if ≠) | 0x00CC_CCFF | 0xFF00_0000 | 0x0000_0000 | 0xFF00_0000 | Clear every alpha byte |
+  | 2 | 0x400 (draw if =) | 0x00FF_FFFF | 0x00FF_FFFF | 0x80CC_CCFF | not written | White becomes highlight, tagged with alpha 0x80 |
+  | 3 | 0x400 | 0x00CC_CCFF | not written | 0x00FF_FFFF | 0x00FF_FFFF | Untagged highlight becomes white |
+  | 4 | 0x400 | 0x80CC_CCFF | not written | 0x00CC_CCFF | not written (GMC bit 30 clear) | Tagged pixels get the highlight RGB |
+
+  "Not written" means the value the GMC write loaded. Black text matches none
+  of the compares. The sequence only works if GMC bits 28 and 30 are loads,
+  not switches, and if bit 28 also resets the compare mask. See
+  [2d-engine.md](2d-engine.md).
 - **8×8 mono brush paints** show the CNTL header brush layout: BG then FG for
   an FG_BG brush, FG only for FG_LA, then the pattern, then BRUSH_Y_X if GMC
   bit 31 is set.
@@ -115,7 +134,7 @@ Engine" and exports `TtRegister` / `TtDeRegister`.
   driver seen doing this.
 
 Games checked against a real card: **Unreal** (RAVE renderer, retail and patc
-224) and **Nanosaur**. See the "looks wrong but matches hardware" and
+224) and **Nanosaur**. Under Mac OS X: **Chess** (OpenGL). See the "looks wrong but matches hardware" and
 "performance reference" sections of [3d-engine.md](3d-engine.md).
 
 Under Unreal:
@@ -161,6 +180,23 @@ with blending and the alpha test off.
 - **Overlay:** spins on OV0_REG_LOAD_CNTL LOCK_READBACK before programming.
 - **Readback:** copies surfaces from VRAM to system memory with bus-master GUI
   DMA (descriptor table at 0x0A50, busy in 0x0A10 bit 27). See the 2D notes.
+- **2D setup:** the kext soft-resets the GUI engine when it starts and never
+  writes DP_GUI_MASTER_CNTL afterwards. Every 2D operation is set up through
+  the 3D context copies: DP_GUI_MASTER_CNTL_C (for example 0x52CC_36FB:
+  32 bpp, colour source from memory, SRCCOPY) and SC_TOP_LEFT_C /
+  SC_BOTTOM_RIGHT_C, then SRC/DST_PITCH_OFFSET, SRC_X_Y, DST_X_Y and
+  DST_WIDTH_HEIGHT as the trigger. An emulation that keeps the context copies
+  for 3D only draws nothing.
+- **Presenting the desktop:** the window server composes the screen in an
+  off-screen buffer and copies it to the visible one with a full-screen
+  SRCCOPY blit (1152×870 at that resolution), after CRTC_GUI_TRIG_VLINE and
+  WAIT_UNTIL 0x8 (CRTC_VLINE).
+- **OpenGL** (Chess): each window gets its own colour buffer, sized to the
+  window with the pitch rounded up to 8 pixels. Its Z buffer has the same,
+  often odd, pitch (Z_PITCH_C 0x2F and 0x5D seen). Vertex positions are
+  relative to that buffer. Vertex formats 0x16, 0x87 and 0x97 are used, with
+  triangle lists, fans and strips, Z_STEN_CNTL_C 0x3012 (24-bit Z with
+  stencil, LESS), and stencil for the board's reflections.
 - **Textures** use the "reverse order" mip layout.
 - The **DVD player** uses the sub-picture (0x540–0x588) and motion
   compensation (0x1840–0x1898, IDCT at 0x1F80–0x1FBC) blocks. None of this is

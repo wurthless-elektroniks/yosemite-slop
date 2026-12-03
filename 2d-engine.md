@@ -5,6 +5,28 @@ All GUI registers are in 0x1400–0x1FFF. They are FIFOed and dword-only
 Mac OS drawing uses CCE Type 3 `CNTL_*` packets, which load the same state
 (see [cce-pm4.md](cce-pm4.md)).
 
+## Not the mach64 engine
+
+The Rage 128 2D engine is a new design, not the mach64 / Rage II / Rage Pro
+engine with extras. It kept many mach64 register names, at new offsets, which
+makes the two look closer than they are. Per ATI's mach64 register guide
+(RRG-G02700, covering the 264VT and 3D RAGE):
+
+| | mach64 (Rage II, IIC, Pro) | Rage 128 |
+|---|---|---|
+| Pixel logic | A mono mask picks the foreground or the background side. Each side has its own source (colours, host data, blit source, pattern registers) and its own 2-operand mix (DP_FRGD_MIX / DP_BKGD_MIX, 16 boolean codes) | One ROP3 over pattern, source and destination |
+| Patterns | PAT_REG0/1 8×8 mono and small colour patterns, selected as a source | Brushes (mono 8×8 / 1×8 / 32×1 / 32×32, colour, solid) |
+| Colour compare | One function, one colour, one mask. CLR_CMP_SRC picks the destination, the 2D source or the texel | Separate source and destination functions and colours, a flip function and a HILITE mode (see below) |
+| Commands | Register writes, or bus-master streams of register writes | Register writes, or CCE PM4 packets |
+
+What carried over: the pixel datatype codes (2 = 8 bpp, 3 = 1555, 4 = 565,
+6 = 8888, 7 = 332, 8 = Y8, 11 = YUV 4:2:2, 14 = AYUV, 15 = 4444), and the
+polarity of compare functions 4 and 5. A mach64 operation with different
+foreground and background mixes has no single ROP3 equivalent, and a ROP3 that
+uses all three operands has no mach64 equivalent. A working mach64 2D
+emulation says nothing about Rage 128 2D behaviour, even for the same Mac
+application: the two cards have different Mac OS drivers.
+
 ## Status and synchronisation
 
 ### GUI_STAT 0x1740 **[M]**
@@ -108,14 +130,54 @@ DP_DATATYPE and DP_MIX, plus "load default" controls.
 | 23:16 | ROP3 | → DP_MIX 23:16 |
 | 26:24 | DP_SRC_SOURCE | → DP_MIX 10:8 |
 | 27 | GMC_3D_FCN_EN | 0 clears SCALE_3D_FCN, Z_EN and STENCIL_EN |
-| 28 | CLR_CMP_CNTL_DIS | |
-| 29 | AUX_CLIP_DIS | |
-| 30 | WR_MSK_DIS | Write mask forced to 0xFFFFFFFF |
+| 28 | CLR_CMP_CNTL_DIS | 1 loads CLR_CMP_CNTL = 0 and CLR_CMP_MSK = 0xFFFFFFFF (see below) |
+| 29 | AUX_CLIP_DIS | 1 loads AUX_SC_CNTL = 0 (see below) |
+| 30 | WR_MSK_DIS | 1 loads DP_WRITE_MASK = 0xFFFFFFFF **[M]** (see below) |
 | 31 | LD_BRUSH_Y_X | A BRUSH_Y_X dword is present in the PM4 packet |
 
 The mapping into DP_DATATYPE / DP_MIX bit positions is how the emulation does
 it, and it's consistent with r128_reg.h **[D]**. A GMC write reloads the
 defaults *at the time of the write* **[A]**.
+
+### Bits 28–30 are loads, not switches
+
+The "_DIS" bits act like bits 0–3: writing the GMC with one set loads the
+"off" value into the corresponding register, and register writes **after**
+the GMC still take effect. They don't switch the write mask, the colour
+compare or the aux scissors off for the operations that follow.
+
+- The manual words WR_MSK_DIS as *setting* the write masks to 0xFFFFFFFF, and
+  GMC_3D_FCN_EN as *clearing* other registers **[M]**. That reads as a load.
+- Mac OS 9 depends on it **[D]**. The ATI Graphics Accelerator highlights the
+  text of an icon name being edited with four fills. Each sends a GMC with
+  bits 28 and 30 set, then the write mask and colour compare state it draws
+  with, in the same indirect buffer. With the bits treated as switches for
+  the whole operation, the fills paint the box solid and the text disappears.
+  See [mac-drivers.md](mac-drivers.md).
+- That sequence only swaps the two colours if bit 28 also resets the compare
+  mask (CLR_CMP_MSK) to 0xFFFFFFFF **[A]**. With the reset, the name comes
+  out the way the Finder shows a selected name: black text on the highlight
+  colour.
+
+Whether bit 28 also resets the compare colours, and whether bit 29 resets the
+aux scissor rectangles themselves, isn't known.
+
+### The 3D context copies load the 2D state
+
+Writing DST_PITCH_OFFSET_C (0x1C80), DP_GUI_MASTER_CNTL_C (0x1C84),
+SC_TOP_LEFT_C (0x1C88) or SC_BOTTOM_RIGHT_C (0x1C8C) also loads the 2D
+engine's DST_PITCH_OFFSET, GMC (with its load side effects), SC_TOP_LEFT or
+SC_BOTTOM_RIGHT **[D]**.
+
+The Mac OS X accelerator sets up all of its 2D work through these four
+registers and never writes DP_GUI_MASTER_CNTL itself (it soft-resets the GUI
+engine when the kext starts). Without the alias, every rectangle it draws has
+destination datatype 0, and the screen stays at the boot grey while the OS
+runs underneath.
+
+Whether 2D writes reach the context copies (the other direction) isn't known
+**[A]**. The emulation doesn't do that, which leaves the Mac OS 9 3D path,
+checked against real hardware, unchanged.
 
 | Register | Notes |
 |----------|-------|
@@ -141,6 +203,11 @@ defaults *at the time of the write* **[A]**.
 | 15 | ARGB 4444 | 2 |
 
 Types 7–15 are 3D only **[M]**.
+
+`DP_DATATYPE` 0x16C4 **[P]**: destination datatype in 3:0, brush datatype in
+11:8, source datatype in 17:16, HOST_BIG_ENDIAN_EN in 29, BYTE_PIX_ORDER in 30,
+CONVERSION_TEMP in 31. `DP_MIX` 0x16C8 **[P]**: DP_SRC_SOURCE in 10:8, ROP3
+in 23:16.
 
 ### Source datatypes
 
@@ -197,14 +264,26 @@ packing and in whether they start the operation:
 After a rectangle, DST_Y moves on by its height in the Y direction (so stacked
 rectangles can be drawn with one coordinate write each) **[A]**.
 
-### DP_CNTL 0x16C0 **[D]**
+### DP_CNTL 0x16C0 **[P]**
 
 | Bit | Field |
 |-----|-------|
-| 0 | X direction (1 = left to right) |
-| 1 | Y direction (1 = top to bottom) |
-| 2 | Y major (lines) |
+| 0 | DST_X_DIR (1 = left to right) |
+| 1 | DST_Y_DIR (1 = top to bottom) |
+| 2 | DST_Y_MAJOR (lines) |
+| 3 / 4 | DST_X_TILE / DST_Y_TILE |
 | 5 | DST_LAST_PEL: draw the last pixel of a line |
+| 7 | TRAIL_FILL_DIR |
+| 8 | BRES_SIGN |
+| 9 | DP_CULL_TRI |
+| 15 | POLY_LINE |
+| 16 | DP_RASTER_STALL |
+| 17 | DP_TRI_DIS |
+| 18 | DP_POLY_EDGE |
+| 22:19, 27:23, 31:28 | ANTI_ALIAS_INV_DMAJOR, ANTI_ALIAS_SHIFT, ANTI_ALIAS_SLOPE |
+
+The emulation uses bits 0–2 and 5 only. The trapezoid, polyline and
+anti-aliasing bits aren't modelled.
 
 Alias `DP_CNTL_XDIR_YDIR_YMAJOR` 0x16D0 packs the same three bits at 31 (X
 dir), 15 (Y dir) and 2 (Y major).
@@ -289,29 +368,52 @@ What the emulation does per pixel, in order:
 
 1. Destination scissor, then the aux scissors.
 2. Pattern. A leave-alone mono bit stops here.
-3. Colour compare, unless GMC bit 28 is set.
+3. Colour compare (CLR_CMP_CNTL; GMC bit 28 only loads it, see above).
 4. ROP3.
-5. Write mask (`DP_WRITE_MASK` 0x16CC, unless GMC bit 30 is set).
+5. Write mask (`DP_WRITE_MASK` 0x16CC; GMC bit 30 only loads it).
 6. Write.
 
 ### Colour compare
 
-`CLR_CMP_CNTL` 0x15C0 **[D]**:
+`CLR_CMP_CNTL` 0x15C0 **[P]**:
 
 | Bits | Field |
 |------|-------|
-| 2:0 | Source function |
-| 10:8 | Destination function |
-| 24 | CLR_CMP_SRC: the source function tests the *source* pixel (else the destination) |
+| 2:0 | CLR_CMP_FN_SRC: source function, against CLR_CMP_CLR_SRC |
+| 10:8 | CLR_CMP_FN_DST: destination function, against CLR_CMP_CLR_DST |
+| 25:24 | CLR_CMP_SRC: what the source function tests. 0 = destination, 1 = source, 2 = "Src and Dst", 3 = "HILITE" |
 
-Functions: 0 always draw, 1 never draw, 4 draw if equal to the compare colour,
-5 draw if different. Compare colours are in `CLR_CMP_CLR_SRC` 0x15C4 and
-`CLR_CMP_CLR_DST` 0x15C8. `CLR_CMP_MASK` 0x15CC applies to both (reset
-0xFFFFFFFF).
+Functions **[P]**:
 
-The Mac OS 9 accelerator uses CLR_CMP_CNTL = **0x0100_0005** for transparent
-blits: draw source pixels that differ from the key. The key is the port's
-background colour **[D]**.
+| Value | Meaning |
+|-------|---------|
+| 0 | Always draw |
+| 1 | Never draw |
+| 4 | Draw when equal to the compare colour |
+| 5 | Draw when not equal |
+| 7 | Source function only: CMP_EQ_FLIP. When equal, flip the destination bits set in the expanded DP_SRC_FRGD_CLR. For the destination function, 6 and 7 are reserved. |
+
+The guide doesn't say how the two functions combine, or what "Src and Dst"
+and HILITE do. HILITE plus the flip function look built for QuickDraw's
+highlight mode (swap the background and highlight colours in one pass). No
+driver has been seen using them, and the emulation implements only functions
+0, 1, 4 and 5 and bit 24 of CLR_CMP_SRC.
+
+Compare colours are in `CLR_CMP_CLR_SRC` 0x15C4 and `CLR_CMP_CLR_DST` 0x15C8.
+The mask at 0x15CC is called `CLR_CMP_MSK` in the guide **[P]** (CLR_CMP_MASK
+in r128_reg.h). It applies to both tests and resets to 0xFFFFFFFF.
+
+Functions 4 and 5 have the same polarity as on the mach64, where 4 means
+"destination ≠ compare colour" and a true compare keeps the destination.
+
+Driver use **[D]**:
+
+- The Mac OS 9 accelerator uses CLR_CMP_CNTL = **0x0100_0005** for
+  transparent blits: draw source pixels that differ from the key. The key is
+  the port's background colour.
+- Its text highlight uses the destination function alone (0x0000_0500 and
+  0x0000_0400), with the compare mask selecting either the alpha byte or the
+  RGB bytes. See [mac-drivers.md](mac-drivers.md).
 
 ## Rectangles and blits
 
@@ -398,6 +500,10 @@ little-endian descriptors:
 Sequence: wait for `BM_QUEUE_STATUS` 0x0A10 bit 27 (busy) to clear. Write the
 table address with bit 0 set to **0x0A50** (called BM_GUI_TABLE here; the name
 is unconfirmed). Wait again.
+
+The Pro guide **[P]** lists `BM_QUEUE_FREE_STATUS` at 0x0A14 (VIP and video
+capture queue counts, BM_GUI_ACTIVE in bit 30) and `BM_ABORT` at 0x0A88. It
+has no register at 0x0A10 or 0x0A50 and no descriptor format.
 
 Other command values, and the opposite copy direction, haven't been seen.
 `BM_CHUNK_0_VAL` routing applies (GUI DMA sets PM4_RD and GLOBAL force-to-PCI).
