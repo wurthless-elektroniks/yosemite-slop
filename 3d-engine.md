@@ -517,7 +517,18 @@ to version 224.
   ventilation shafts in Vortex Rikers, crossroads/mining area in Depths of
   Rrajigar, final teleporter in Outpost 3J, Illumination mothership generator
   explosion, various areas in The Darkening.
+- Incorrect alpha rendering: leaves on trees in NyLeve's Falls have a black outline.
+
+Additionally, this port has these issues that occur on all renderers:
+
 - Glitching/misshaped polygons: as the camera turns past the castle tower in the
   flyby, a large mis-shaded polygon appears to the right of the screen, and, to the
-  right of that, there will be another polygon with a glitching texture.
-- Incorrect alpha rendering: leaves on trees in NyLeve's Falls have a black outline.
+  right of that, there will be another polygon with a glitching texture. Affects
+  RAVE, Glide and the software renderer.
+
+Known non-renderer bugs that happen under MAME but not on real hardware:
+
+- Lockup in Illumination (ExtremeDGen.unr): Run forward to the alcove and look back
+  at the core explosion. Once the core disintegrates (marked by the "veeeee" spawning
+  sound), the emulated Mac in MAME will suffer by dropping a lot of frames or locking
+  up entirely. This does not happen on the Yikes.
