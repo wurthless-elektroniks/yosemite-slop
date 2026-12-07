@@ -77,13 +77,15 @@ needs a wired-OR.
   device, and the B&W firmware needs programming interface **0x8F** (native
   mode) to read it at all. Its bus-master DMA goes through Grackle's PCI memory
   space, where system RAM is mapped.
-- **The OPTi USB controller must be present.** Without it the firmware stops
-  at the grey crosshatch screen.
+- **The OPTi USB controller must be present.** Without it, Mac OS 9 crashes
+  on the gray crosshatch screen, as a result of the Macintosh Toolbox trying
+  to load the driver but locking up on a null pointer dereference.
 - **ADB** keyboard and mouse must be the default input devices.
 - The generic PCI bridge model reads the 21154's secondary status as 0xFFFF.
   It doesn't implement the DEC-specific config registers at 0x40–0xFF.
-- The CMD646 boot is slow on this machine. The iMac G3 driver doesn't share
-  that problem.
+- The Mac OS 9 CMD646 driver polls the IDE drive's status register and expects
+  that the IDX bit will toggle. If it doesn't, then the boot will stall until the
+  driver reaches its timeout state.
 - DIMM sizing: the iMac ROM probes each module through two Grackle banks. It
   hasn't been checked whether this ROM does the same.
 - The emulated driver currently uses Cuda firmware 341S0060. The Yikes! board
