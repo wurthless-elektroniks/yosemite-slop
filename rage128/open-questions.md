@@ -1,32 +1,13 @@
 # Open questions, contradictions, and tests for real hardware
 
 What we know we don't know. Each item says what the sources say and what would
-settle it. Most could be settled by poking a real card: peek/poke over a
-bare-metal or Linux-live-CD probe on a Yikes! G4 or B&W G3.
+settle it. Many of these can now be settled with a real Apple OEM Rage 128 GL
+in an x86 test rig (pcipoke); the ones it has settled are at the end.
 
 ## Contradictions between sources
 
-### 1. BAR2 size and what lives above 0x2000 / 0x4000
-
-- **Manual [M]:** BAR2 is 16 KiB. Register aperture 0 is at +0 and register
-  aperture 1 at +0x2000. `CONFIG_REG_APER_SIZE` reads 0x2000, and
-  `CONFIG_REG_1_BASE` bit 13 is hardwired to 1. CONFIG_CNTL bit 4
-  (APER_REG_ENDIAN) gives one register aperture a 32-bit swap.
-- **Driver [D]:** the Mac OS 9 driver on a Beige G3 writes the PIO FIFO at
-  BAR2+0x5000 and HOST_DATA at BAR2+0x57C0. That's +0x4000 from the normal
-  addresses, byte-reversed.
-- **Emulation [A]:** BAR2 is 32 KiB, a 16 KiB register file repeated, with no
-  swap and APER_REG_ENDIAN not implemented. It also returns 0x4000 for
-  CONFIG_REG_APER_SIZE and BAR2's own base for CONFIG_REG_1_BASE. Neither
-  matches the manual.
-
-**Test:**
-
-1. Size BAR2 by writing 0xFFFFFFFF and reading it back.
-2. Read CONFIG_REG_APER_SIZE and CONFIG_REG_1_BASE.
-3. Read a known register (e.g. GEN_INT_CNTL, or a scratch register) at +0,
-   +0x2000, +0x4000 and +0x6000. Do this with APER_REG_ENDIAN 0 and 1, and
-   compare byte order.
+Numbers are kept from earlier versions so references stay valid; settled items
+have moved to the end.
 
 ### 2. OFFSET_FLIP_CNTL polarity
 
@@ -37,13 +18,6 @@ bare-metal or Linux-live-CD probe on a Yikes! G4 or B&W G3.
 **Test:** write CRTC_OFFSET mid-frame with the bit clear, then set. Watch
 GUI_TRIG_OFFSET (CRTC_OFFSET bit 30, "flip pending") and the picture.
 
-### 3. Power management capability
-
-- **Manual [M]:** D0, D1 and D3, no D2.
-- **Emulation:** reports D1 and D2.
-
-**Test:** read config 0x5C–0x63.
-
 ### 4. BRUSH_Y_X layout
 
 - The 2D pattern code takes Y from bits 12:8.
@@ -51,13 +25,12 @@ GUI_TRIG_OFFSET (CRTC_OFFSET bit 30, "flip pending") and the picture.
 - The manual describes BRUSH_Y_X at 0x1474. Its field layout should settle
   which reading is right, so **check the manual first**.
 
-### 5. PLL VCO range and reference clock
+### 5. PLL VCO range
 
 - The manual gives 125–250 MHz.
 - ATI's NT miniport falls back to 118–236 MHz with a 29.5 MHz reference.
 
-The Apple card's crystal hasn't been read. It's in the FCode / ndrv PLL data
-and on the board.
+The reference itself is settled (29.498 MHz on the Apple card, see below).
 
 ### 6. CONFIG_CNTL revision field width
 
@@ -104,13 +77,13 @@ them all back. Then write a mask after the GMC and check that a fill obeys it.
 How many bits the field has isn't known. The emulation takes 10, like the
 DST_PITCH_OFFSET pitch field.
 
-### 11. Config mirror writability
+### 12. DAC_CNTL bit 7 and analog monitor sense
 
-The manual calls MMIO 0x0F00–0x0FFF read-only. But Mac OS X sets bus-master
-enable by writing 0x0F04.
-
-**Test:** whether the command register (and anything else) is writable through
-the mirror.
+The Mac Open Firmware driver sets DAC_CNTL bit 3, puts a grey in OVR_CLR and
+reads DAC_CNTL back. Bit 7 is probably the DAC comparator's output (as on
+later ATI parts); the emulation always returns 0, so the firmware sees no
+monitor there. **Test:** the same sequence on a card with and without a
+monitor attached.
 
 ## Assumptions with no source beyond "the drivers work"
 
@@ -192,34 +165,55 @@ These are worth characterising on hardware if anyone has the time.
 - Registers 0x07A4 (bit 3 set by Mac OS 9 on families 0x510/0x512/0x520) and
   0x1804. Neither is named in the manual.
 
+## Settled on a real card (2026-12-08)
+
+Measured on an Apple OEM Rage 128 GL PCI (1002:5245 rev 00) in the pcipoke
+rig. The details are in the other files, tagged **[H]**.
+
+- **BAR2 (was contradiction 1):** 16 KiB, register file at +0 and +0x2000;
+  CONFIG_REG_APER_SIZE 0x2000, CONFIG_REG_1_BASE BAR2 + 0x2000; the manual is
+  right. APER_REG_ENDIAN swaps both register apertures and BAR1.
+- **Power management (was 3):** D1, no D2, as the manual says.
+- **Config mirror (was 11):** read-only, command register included. Mac OS X's
+  write to 0x0F04 does nothing on a real card.
+- **Reference crystal:** 29.498 MHz (FEI CXO-52B).
+- **MM_INDEX** decodes 13 bits; **MM_DATA into VRAM** swaps reads but not
+  writes.
+- **Linear aperture endian mode 3:** both swappers ORed.
+- **Power-on values:** PLL control bytes 0x03, AGP_PLL_CNTL 0x0C77_0000,
+  MEM_SDRAM_MODE_REG 0x0030_0000; PLL control bits 5:3 read as 0; byte writes
+  through CLOCK_CNTL_DATA touch only that byte.
+- **Status 0x0290, capability pointer 0x5C, subsystem B530:0408, revision 0**
+  straight from the card.
+
 ## Suggested probe checklist
 
 To run on a real Rage 128 GL. Anything marked **[A]** in the other files is
 fair game; these are the ones that matter most for an emulator.
 
-1. BAR sizes (all four, including ROM). Read the whole option ROM EEPROM past
-   0x12800.
-2. Register aperture copies at +0x2000 / +0x4000, with APER_REG_ENDIAN 0 and 1.
-3. Config space 0x00–0x7F directly and through MMIO 0x0F00. Try writing via
-   the mirror.
-4. Reset values of every register in 0x0000–0x01FF and of the PLL registers
-   0x00–0x3F.
-5. CONFIG_MEMSIZE, CONFIG_CNTL revision bits, MEM_CNTL.
-6. GUI_STAT, PM4_STAT and 0x0740 when idle, in each PM4_BUFFER_CNTL mode.
-7. OFFSET_FLIP_CNTL behaviour.
-8. Mono 8×8 / 32×32 brush bit order and BRUSH_Y_X fields (draw a known pattern
+Done: BAR sizes, the register aperture copies, the config mirror (items 1–3
+of the original list), CONFIG_MEMSIZE, the reset values the Open Firmware
+setup reads, and GUI_STAT after that setup (idle, 0x40 free FIFO entries).
+
+1. What follows the image in the option ROM EEPROM (past 0x12800).
+2. Reset values of every other register in 0x0000–0x01FF and of the PLL
+   registers 0x00–0x3F.
+3. CONFIG_CNTL revision bits, MEM_CNTL at power-on.
+4. GUI_STAT, PM4_STAT and 0x0740 when idle, in each PM4_BUFFER_CNTL mode.
+5. OFFSET_FLIP_CNTL behaviour.
+6. Mono 8×8 / 32×32 brush bit order and BRUSH_Y_X fields (draw a known pattern
    with nonzero origins, read VRAM back).
-9. HOST_BIG_ENDIAN_EN at 8/16/24/32 bpp, colour and mono.
-10. A CCE PAINT vs PAINT_MULTI with known operands, to settle the
-    inclusive/exclusive edges.
-11. A textured triangle with known S/T, RHW and filters, read back pixel by
-    pixel. This checks the sample position, fill rule, mip slot layout and
-    CI4 nibble order.
-12. Write 3D context registers with SCALE_3D_FN = 0 and read them back, to see
+7. HOST_BIG_ENDIAN_EN at 8/16/24/32 bpp, colour and mono.
+8. A CCE PAINT vs PAINT_MULTI with known operands, to settle the
+   inclusive/exclusive edges.
+9. A textured triangle with known S/T, RHW and filters, read back pixel by
+   pixel. This checks the sample position, fill rule, mip slot layout and
+   CI4 nibble order.
+10. Write 3D context registers with SCALE_3D_FN = 0 and read them back, to see
     which are protected.
-13. GMC bits 28–30: which registers they load, and whether writes after the
+11. GMC bits 28–30: which registers they load, and whether writes after the
     GMC apply (contradiction 9).
-14. Write DST_PITCH_OFFSET_C / DP_GUI_MASTER_CNTL_C / SC_*_C and read the 2D
+12. Write DST_PITCH_OFFSET_C / DP_GUI_MASTER_CNTL_C / SC_*_C and read the 2D
     registers back, and the reverse.
-15. Colour compare HILITE and CMP_EQ_FLIP: fill a rectangle holding two known
+13. Colour compare HILITE and CMP_EQ_FLIP: fill a rectangle holding two known
     colours with each mode and read VRAM back.

@@ -124,11 +124,27 @@ instead falls back to a **118–236 MHz** VCO and reference divider 64 when it
 finds no PLL block in the BIOS. It assumes a **29.50 MHz** reference crystal
 then **[D]**.
 
+The Apple OEM card's reference oscillator is marked "CXO-52B / 29.498MHz /
+F.E.I." **[H]**, so drivers' 29.50 MHz is that crystal rounded. Its Open
+Firmware driver sets 640×480 with PPLL_REF_DIV 0x23 and PPLL_DIV_0 0x0003_00EF:
+29.498 MHz × 239 / 35 / 8 = 25.18 MHz **[D]**.
+
+### PLL control registers at power-on
+
+PPLL_CNTL (02), XPLL_CNTL (0B) and MPLL_CNTL (0E) power up with **0x03 in
+byte 0** **[H]**. In PPLL_CNTL bit 0 is PPLL_RESET and bit 1 PPLL_SLEEP (X.Org
+r128 names) **[D]**; the Mac firmware treats the other two the same way **[D]**. Bits 5:3 of that byte read back as 0 whatever
+is written **[H]**. AGP_PLL_CNTL (10) powers up as 0x0C77_0000 **[H]**.
+
+The Mac Open Firmware driver starts each PLL with a read-modify-write of byte
+0: clear sleep, wait about 32 ms, then clear reset **[D]**. For AGP_PLL_CNTL it
+clears bit 26 and sets bit 25 (0x0C77_0000 → 0x0A77_0000) **[D]**. Replaying
+that sequence brings up a real card **[H]**.
+
 Linux on PowerPC reads the dividers back, so an emulated card should come up
 with plausible values, e.g. REF_DIV 0x40 and PPLL_DIV_3 = 0x0003_01B5 (VCO
 201.4 MHz / 8 = 25.18 MHz) **[A]**.
 
-The Mac reference clock hasn't been measured.
 
 ## DAC and palette **[M]**
 

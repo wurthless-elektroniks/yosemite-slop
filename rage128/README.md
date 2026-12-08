@@ -18,6 +18,8 @@ Claude analyzed the following to generate this:
   and its OEM Rage 128 GL Mac edition video card
 - Side-by-side comparisons with real hardware (Unreal and Nanosaur under
   Mac OS 9 RAVE)
+- Register probes of a real Apple OEM Rage 128 GL PCI card in an x86 test rig
+  (pcipoke), including a replay of its Open Firmware setup captured in MAME
 
 ## Introduction
 
@@ -40,7 +42,7 @@ Every non-obvious fact carries one or more of these tags:
 | **[P]** | ATI *RAGE 128 PRO Register Reference Guide*, P/N RRG-G04500-C rev 1.01, Jan 2000 (on bitsavers). Official, but written for the Rage 128 Pro, so check it against [M] where both cover a register. Its bus mastering section is empty. |
 | **[D]** | Seen in a shipping driver: disassembly of ATI's Mac OS 9 / Mac OS X / Windows drivers, or the X.Org r128, Linux aty128fb and r128 DRM sources. "Drivers do this" does not mean "hardware requires this". |
 | **[8]** | Taken from 86Box's Rage 128 implementation (`vid_ati_rage128*.c`), which was checked against games on real cards. |
-| **[H]** | Compared against a real card (rendering compared side by side on real hardware). |
+| **[H]** | Checked on a real card: rendering compared side by side on real hardware, or registers and VRAM probed directly on an Apple OEM Rage 128 GL PCI card in a test rig. |
 | **[A]** | Assumption made so the drivers work in emulation. Plausible, unverified. Treat as a hypothesis. |
 
 Where two sources disagree, both are given and the disagreement is listed in
@@ -96,7 +98,12 @@ The source for these notes:
   RAVE extension (PEF, built 2002-09-03);
 - the register manual cited above;
 - testing Unreal (RAVE) and Nanosaur under Mac OS 9, and Chess (OpenGL) under
-  Mac OS X, against a real card.
+  Mac OS X, against a real card;
+- register-level probes of a real Apple OEM Rage 128 GL PCI card (1002:5245
+  rev 00) in an x86 test rig: PCI resources, config mirror, apertures and
+  swappers, MM_INDEX/MM_DATA, PLL and memory controller power-on values. The
+  card was brought up by replaying the Open Firmware setup as captured in
+  MAME (see [mac-drivers.md](mac-drivers.md)).
 
 The emulation boots Mac OS 9 to the desktop with 2D and RAVE 3D acceleration,
 on both the B&W G3 driver and MAME's Beige G3 (through a PCI slot patch). It

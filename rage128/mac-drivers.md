@@ -17,8 +17,9 @@ The ROM is a **single FCode image**: PCIR code type 1, with no x86 code. It is
 version 1.0.1.
 
 Dump: CRC32 `ab00bb87`, SHA1 `6c0153db8e0316c1c59a42b8f6c4d4c312c598b0`.
-The dump ends at the image length given in the PCIR header. Whether anything
-follows it in the EEPROM hasn't been checked.
+The dump ends at the image length given in the PCIR header. A read of a real
+card's ROM BAR matches it over that length **[H]**. What follows in the EEPROM
+hasn't been recorded.
 
 Open Firmware sizes the expansion ROM BAR at 128 KiB on real hardware, which
 matches the manual's BIOS_ROM field **[M]**.
@@ -26,6 +27,53 @@ matches the manual's BIOS_ROM field **[M]**.
 The B&W G3 / Yikes! boot ROM has **no** Rage 128 driver of its own. The card's
 FCode builds the display node and supplies the ndrv. So an emulated card
 without this ROM gets no display under Open Firmware or Mac OS.
+
+### What the FCode does to the card
+
+Captured by running the real FCode in MAME on the B&W G3 to the Open Firmware
+prompt, logging every config write and register access. Replaying the first
+pass on a real card in an x86 rig (no Mac firmware) brings it up: VRAM works
+and the GUI engine reports idle **[H]**.
+
+**Pass 1, through the I/O BAR only.** BAR0 and BAR2 have no addresses yet, so
+every register is reached through MM_INDEX/MM_DATA on BAR1:
+
+1. CLK_PIN_CNTL, XCLK_CNTL, MCLK_CNTL, X_MPLL_REF_FB_DIV (0x007D_8B29).
+2. XPLL then MPLL started: byte 1 of the control register set to 0x8D, then
+   byte 0 read-modify-written to clear sleep, a wait, clear reset. Each step
+   is followed by a fixed wait of about 32 ms; nothing is polled.
+3. MCLK_CNTL, XDLL_CNTL (0x400A_400A then 0x4008_4008), an SDRAM mode-set
+   pulse on MEM_SDRAM_MODE_REG bit 31, XCLK_CNTL 0x4412, PPLL_CNTL started,
+   HTOTAL_CNTL, VCLK_ECP_CNTL, AGP_PLL_CNTL.
+4. BUS_CNTL 0x7033_A340 (bus mastering off), BUS_CNTL1, DAC_CNTL
+   0xFF00_0102, GEN_RESET_CNTL 0, HOST_PATH_CNTL (0x130) 0x7F, HW_DEBUG
+   (0x128) 0x0C, GPIO_MONID, CRTC_GEN_CNTL.
+5. Memory controller: MEM_CNTL 0x6000_4300, EXT_MEM_CNTL 0xD55A,
+   MEM_INTF_CNTL 0, MEM_STR_CNTL 0x0033_3366, MEM_INIT_LAT_TIMER
+   0x3FFF_FFFF, MEM_SDRAM_MODE_REG 0x0031_0031, CONFIG_MEMSIZE 16 MiB,
+   MEM_ADDR_CONFIG 0x0002_0122, then two more mode-set pulses with an
+   XDLL_CNTL toggle between them. (Register names for 0x128–0x154 from an
+   early Linux `aty128.h`.)
+6. DDA_CONFIG (0x2E0) 0x0107_03F8 and DDA_ON_OFF (0x2E4) 0x05E0_6F30, the
+   display FIFO arbitration (names from Linux `aty128.h`), the pixel PLL for
+   25.18 MHz, CRTC timing for 640×480, 8 bpp, pitch 640, offset 0, and the
+   CRTC enabled with the display blanked (CRTC_EXT_CNTL DISPLAY_DIS).
+7. DDC: about 15,800 GPIO_MONID accesses bit-banging I2C (MONID2 clock,
+   MONID1 data) to read the 128-byte EDID.
+8. Analog monitor sense: OVR_CLR (0x230) set to grey, DAC_CNTL bit 3 set,
+   DAC_CNTL read back (bit 7 is probably the comparator output; unconfirmed),
+   then OVR_CLR and DAC_CNTL put back.
+
+**Pass 2, through BAR2**, after Open Firmware assigns the BARs: the memory
+and DLL setup again, a 16-colour palette, the frame buffer cleared, the mode
+set again and the console drawn.
+
+The driver never writes CONFIG_CNTL, so it sets no byte swapping. Its reads,
+apart from DDC and the monitor sense, check back values it has just written,
+or feed read-modify-writes of the PLL control bytes, AGP_PLL_CNTL and
+MEM_SDRAM_MODE_REG. Those make its writes depend on the card's power-on
+values (see [display.md](display.md) and
+[pci-and-apertures.md](pci-and-apertures.md)).
 
 ## Mac OS 9
 

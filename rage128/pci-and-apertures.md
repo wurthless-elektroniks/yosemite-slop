@@ -31,6 +31,10 @@ ioreg dump **[D]**:
 - config dword 0x2C (subsystem) = 0xB530_0408;
 - 16 MiB SDRAM.
 
+The card reports all three itself, with no Mac firmware run: the IDs, revision 0
+and subsystem B530:0408 come straight from config space, and 16 MiB of VRAM
+reads back after the Open Firmware setup **[H]**.
+
 ATI's Win9x driver only knows Rage 128 GL/VR revisions 2 and 3, so revision 0 on
 the Apple board is worth noting **[D]**.
 
@@ -41,38 +45,40 @@ defaults **[A]**. CONFIG_MEMSIZE allows up to 32 MiB of VRAM **[M]**.
 
 | Offset | Contents |
 |--------|----------|
-| 0x04 | Status after reset: capabilities list, medium DEVSEL. Open Firmware reports the PCI GL as fast-back-to-back capable but **not** 66 MHz capable (status 0x0290) **[D]**. AGP parts: 0x0230 **[A]** |
+| 0x04 | Status after reset: capabilities list, medium DEVSEL. The PCI GL is fast-back-to-back capable but **not** 66 MHz capable: status 0x0290 **[D][H]**. AGP parts: 0x0230 **[A]** |
 | 0x2C | Subsystem IDs, set by writing ADAPTER_ID_W at cfg 0x4C **[M]** |
-| 0x34 | Capabilities pointer: 0x50 on AGP parts, 0x5C on PCI parts **[M]** (the PCI value is **[A]**) |
+| 0x34 | Capabilities pointer: 0x50 on AGP parts **[M]**, 0x5C on PCI parts **[M][H]** |
 | 0x3C | Interrupt pin A. The emulation uses MIN_GNT 0x08, MAX_LAT 0x00 **[A]** |
 | 0x50 | AGP capability: ID 2, next 0x5C, revision 1.0 **[M]** |
 | 0x54 | AGP status: RQ depth 0x1F (31:24), SBA (bit 9), rates 1x/2x (0x3), or 1x/2x/4x (0x7) on the Pro **[A]** |
 | 0x58 | AGP command, writable bits 0x1F00_0307 **[A]** |
-| 0x5C | Power management capability **[M]**: the manual says D0/D1/D3 and **no D2**. The emulation reports PMC 0x0602 (PM 1.1, D1 and D2), which contradicts that (see open questions) |
+| 0x5C | Power management capability: ID 1, last in the list, D0/D1/D3 and **no D2** **[M][H]** |
 | 0x60 | PMCSR, power state in bits 1:0 |
 
 The register aperture holds a **read-only image of config space at MMIO
-0x0F00–0x0FFF** **[M]**. Mac OS X sets bus-master enable by writing the
-command register through MMIO 0x0F04 **[D]**. So at least the command register
-must be writable there, despite "read-only".
+0x0F00–0x0FFF** **[M]**. Every dword matches config space, it takes 8-, 16- and
+32-bit reads, and it really is read-only: writes to the command register
+(0x0F04) and the interrupt line (0x0F3C) through it don't take **[H]**. Mac OS X
+writes bus-master enable to 0x0F04 **[D]**. On a real card that does nothing,
+so it must set the bit through config space as well.
 
 ## BARs
 
 | BAR | Size | Contents |
 |-----|------|----------|
-| BAR0 `MEM_BASE` | 64 MiB, prefetchable (bits 31:26) **[M]** | Linear aperture 0 at +0, aperture 1 at +32 MiB. Both map the same VRAM with separate byte swappers. `CONFIG_APER_SIZE` (0x108) reads 32 MiB. `CONFIG_APER_1_BASE` bit 25 is hardwired to 1 **[M]** |
-| BAR1 `IO_BASE` | 256 bytes **[M]** | I/O window onto MMIO 0x00–0xFF, including MM_INDEX/MM_DATA, so every register is reachable through I/O |
-| BAR2 `REG_BASE` | **16 KiB** (bits 31:14) per the manual **[M]** | Register aperture 0 at +0, register aperture 1 at +0x2000. `CONFIG_REG_APER_SIZE` (0x110) reads 0x2000. `CONFIG_REG_1_BASE` (0x10C) bit 13 is hardwired to 1 **[M]** |
-| ROM | 128 KiB (`BIOS_ROM` bits 31:17) **[M]** | x86 VGA BIOS on PC boards. Open Firmware FCode with the Mac OS ndrv on Mac boards |
+| BAR0 `MEM_BASE` | 64 MiB, prefetchable (bits 31:26) **[M][H]** | Linear aperture 0 at +0, aperture 1 at +32 MiB. Both map the same VRAM with separate byte swappers. `CONFIG_APER_0_BASE` (0x100) reads BAR0, `CONFIG_APER_1_BASE` (0x104) BAR0 + 32 MiB and `CONFIG_APER_SIZE` (0x108) 32 MiB **[M][H]** |
+| BAR1 `IO_BASE` | 256 bytes **[M][H]** | I/O window onto MMIO 0x00–0xFF, byte-accessible, including MM_INDEX/MM_DATA, so every register is reachable through I/O **[M][H]** |
+| BAR2 `REG_BASE` | **16 KiB** (bits 31:14) **[M][H]** | The 8 KiB register file twice: register aperture 0 at +0, register aperture 1 at +0x2000. `CONFIG_REG_APER_SIZE` (0x110) reads 0x2000 and `CONFIG_REG_1_BASE` (0x10C) reads BAR2 + 0x2000 **[M][H]** |
+| ROM | 128 KiB (`BIOS_ROM` bits 31:17) **[M][H]** | x86 VGA BIOS on PC boards. Open Firmware FCode with the Mac OS ndrv on Mac boards |
 
-> **BAR2 is unresolved.** The manual says 16 KiB holding two 8 KiB register
-> apertures. But the Mac OS 9 driver on a Beige G3 writes PIO FIFO packets to
-> BAR2+0x5000 and host data to BAR2+0x57C0–0x57DC. Those are the CCE FIFO
-> (0x1000) and HOST_DATA0 (0x17C0) plus **0x4000**. Its writes there are
-> byte-reversed, like the rest of its register writes. On the Beige G3 the
-> menu bar and window contents were missing until the emulation decoded BAR2
-> as 32 KiB, with the upper 16 KiB repeating the registers (no swap) **[A]**.
-> The real card's BAR2 sizing needs checking (see open questions).
+> **BAR2 history.** The emulation once decoded BAR2 as 32 KiB, a 16 KiB
+> register file repeated, because the Mac OS 9 driver on a Beige G3 wrote the
+> PIO FIFO to BAR2+0x5000 and host data to BAR2+0x57C0. That emulation also
+> returned 0x4000 for `CONFIG_REG_APER_SIZE`. With the layout above, measured
+> on a real card, the same driver boots to the desktop and runs Unreal. So it
+> most likely finds register aperture 1 from `CONFIG_REG_APER_SIZE` (BAR2 +
+> size + 0x1000 for the FIFO) **[A]**; the 0x4000 offset was the emulation's
+> own value coming back.
 
 ## Register map regions **[M]**
 
@@ -80,7 +86,7 @@ must be writable there, despite "read-only".
 |-------|----------|
 | 0x0000–0x00FF | Non-GUI registers, also in I/O space (BAR1) |
 | 0x0100–0x0EFF | Non-GUI registers, MMIO only |
-| 0x0F00–0x0FFF | PCI config image (read-only per the manual, see above) |
+| 0x0F00–0x0FFF | PCI config image, read-only **[M][H]** |
 | 0x1000–0x13FF | CCE (the PIO FIFO window starts at 0x1000) |
 | 0x1400–0x1FFF | GUI registers: FIFOed, **dword access only** |
 
@@ -95,23 +101,51 @@ later ATI parts **[A]**.
 
 - `MM_INDEX` 0x00 / `MM_DATA` 0x04 **[M]**. With `MM_INDEX` bit 31 (MM_APER)
   clear, MM_DATA reaches the register at that offset. With it set, MM_DATA
-  reaches linear aperture 0 at that offset. Accesses through MM_DATA are
-  **not** subject to the SURFACE windows (below) **[A]**.
+  reaches linear aperture 0 at that offset **[M][H]**. Accesses through MM_DATA
+  are **not** subject to the SURFACE windows (below) **[A]**.
+  - With bit 31 clear, only the low 13 bits pick the register: the index
+    wraps at the 8 KiB register file, so 0x2F00, 0x4F00 and 0x0010_0F00 all
+    reach 0x0F00, and 0x000F_0000 reaches MM_INDEX itself and reads back its
+    value **[H]**. What MM_DATA does when the index points at MM_DATA is
+    unknown.
+  - With bit 31 set, MM_DATA **reads** go through aperture 0's byte swapper,
+    but **writes** land unswapped (seen with APER_0_ENDIAN = 2, on two runs)
+    **[H]**.
 - `CLOCK_CNTL_INDEX` 0x08 / `CLOCK_CNTL_DATA` 0x0C: PLL registers, byte-wide.
   The index is in bits 4:0, PLL_WR_EN is bit 7, and PPLL_DIV_SEL is bits 9:8
   **[M]**. Later parts have PLLs above 0x1F (P2PLL at 0x2A–0x2C) **[D]**, so
-  the emulation decodes 6 index bits.
+  the emulation decodes 6 index bits. CLOCK_CNTL_DATA is a window onto the
+  selected PLL register: a byte write changes only that byte of it **[H]**. The
+  Mac Open Firmware driver relies on this, writing PLL registers a byte at a
+  time and reading them back **[D]**.
 
 ## Byte order: CONFIG_CNTL (0xE0) **[M]**
 
 | Bits | Field |
 |------|-------|
-| 1:0 | APER_0_ENDIAN: 0 none, 1 16 bpp swap (bytes swapped within each 16-bit half), 2 32 bpp swap (full dword reversal) |
+| 1:0 | APER_0_ENDIAN: 0 none, 1 16 bpp swap (bytes swapped within each 16-bit half), 2 32 bpp swap (full dword reversal) **[M][H]**. 3: see below **[H]** |
 | 3:2 | APER_1_ENDIAN, same encoding |
-| 4 | APER_REG_ENDIAN: 32-bit swap for the register aperture (which one isn't stated; not emulated) |
+| 4 | APER_REG_ENDIAN: 32-bit swap of **every** register access, through both register apertures in BAR2 and through BAR1 **[H]** (the manual implies one aperture) |
 | 8 | CFG_VGA_RAM_EN |
 | 9 | CFG_VGA_IO_DIS |
 | 19:16 | CFG_ATI_REV_ID (chip revision) |
+
+Details measured on a real card **[H]**:
+
+- APER_REG_ENDIAN swaps 32-bit lanes for byte and halfword accesses too: a
+  byte read of 0x0F00 returns the swapped dword's lane 0. MM_INDEX written
+  through a swapped path is stored swapped, so it has to be written
+  pre-swapped. Restoring CONFIG_CNTL while the bit is set needs the same care:
+  written plain, the value arrives swapped, clearing bit 4 but possibly
+  setting others.
+- Linear aperture endian **mode 3** turns on both swappers at once and ORs
+  their outputs: byte lane *d* gets source byte *d* ^ 1 **or** byte 3 − *d*. This
+  holds for reads, for writes and for the byte enables of partial writes (a
+  byte written to lane 0 lands in lanes 1 and 3). Partial writes also OR in
+  whatever is on the bus lanes outside the access: usually zero, not always.
+  Nothing is known to use mode 3.
+- The Mac Open Firmware driver never writes CONFIG_CNTL **[D]**, so Mac boot
+  code doesn't depend on any of this.
 
 The two linear apertures exist **for PowerMac** **[M]**: a big-endian host
 gets one register aperture it can map cacheable and linear apertures with
@@ -126,9 +160,12 @@ are little-endian.
 
 | Register | Notes |
 |----------|-------|
-| `CONFIG_MEMSIZE` 0xF8 | VRAM size in bytes, 1 MiB granularity, max 32 MiB **[M]** |
+| `CONFIG_MEMSIZE` 0xF8 | VRAM size in bytes, 1 MiB granularity, max 32 MiB **[M]**. The Mac Open Firmware driver writes 16 MiB here, and it reads back **[D][H]** |
 | `CONFIG_MEMSIZE_EMBEDDED` 0x114 | Reads 0 in the emulation **[A]** |
-| `MEM_CNTL` 0x140 | Memory type. The emulation sets 1 (SDR SGRAM) at reset **[A]** |
+| `MEM_CNTL` 0x140 | Memory type. The emulation sets 1 (SDR SGRAM) at reset **[A]**. The Mac Open Firmware driver writes 0x6000_4300 **[D]** |
+| `MEM_SDRAM_MODE_REG` 0x158 | 0x0030_0000 at power-on **[H]**. The Mac Open Firmware driver read-modify-writes it, setting bit 31 for about 32 ms to issue an SDRAM mode-register set, then clearing it; later it writes 0x0031_0031 and repeats the bit 31 pulse **[D]** |
+| 0x144–0x154 | `EXT_MEM_CNTL` 0x144, `MEM_ADDR_CONFIG` 0x148, `MEM_INTF_CNTL` 0x14C, `MEM_STR_CNTL` 0x150, `MEM_INIT_LAT_TIMER` 0x154 (names from an early Linux `aty128.h`, **[D]**). The Mac Open Firmware driver's values are in [mac-drivers.md](mac-drivers.md) |
+| `HW_DEBUG` 0x128, `HOST_PATH_CNTL` 0x130 | Names from the same header **[D]**. Open Firmware writes 0x0C and 0x7F |
 | `AGP_BASE` 0x170, `AGP_CNTL` 0x174 | |
 | `AGP_APER_OFFSET` 0x178 | AGP image within the card's address space. The manual gives 32 MiB **[M]**. The emulation treats it as an offset into the host's AGP aperture, with the card-side window fixed at 32 MiB **[A]** |
 | `PCI_GART_PAGE` 0x17C | PCI scatter-gather table base (8192 dword entries). Bit 0 = disable the PCI GART **[M]**. See [cce-pm4.md](cce-pm4.md) |
