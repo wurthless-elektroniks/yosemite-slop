@@ -113,8 +113,9 @@ monitor attached.
 - POLYLINE points as (y << 16) | x, with DP_CNTL DST_LAST_PEL deciding whether
   the final point is drawn.
 - Copy direction for CCE BITBLT_MULTI. The microcode chooses on hardware.
-- HOST_BIG_ENDIAN_EN swaps colour host data per pixel and leaves mono host data
-  alone. 24 bpp behaviour is unknown.
+- HOST_BIG_ENDIAN_EN at 24 bpp (8, 16 and 32 bpp are settled, see below).
+- How a CCE HOSTDATA_BLT packet with fewer data dwords than its rectangle
+  needs ends: like HOST_DATA_LAST (finished from the 8-dword buffer) or not.
 - SCALE_PITCH units, 0x1A20 as the scaler source format, and blending only
   when MISC_3D_STATE_CNTL_REG sets a blend function.
 
@@ -200,8 +201,8 @@ the emulation by replaying the recorded accesses in MAME. The details are in
   DP_DATATYPE, DP_MIX, DP_CNTL, CLR_CMP_CNTL, AUX_SC_CNTL and the default
   scissor, and the GMC reads bit 31 as 0. GMC bit 15 is DP_DATATYPE bit 31.
 - **A GUI soft reset** changes no readable 2D register.
-- **DST_X/DST_Y and SRC_X/SRC_Y** stay where they were after fills and blits.
-  Host data is still to be checked.
+- **DST_X/DST_Y and SRC_X/SRC_Y** stay where they were after fills, blits and
+  host data rectangles.
 - **ROP3, fill directions, scissors and the write mask:** as described. All
   256 ROPs are right, the scissor edges are inclusive, and a backwards
   rectangle starts at its far corner.
@@ -217,6 +218,21 @@ the emulation by replaying the recorded accesses in MAME. The details are in
   - The 32-pixel mono brushes use the bit order per byte.
 - **Blits:** a ROP without a source ignores SRC_X/SRC_Y and the source
   scissor. Wrong-way overlapping copies are undefined.
+- **Host data (was probe items 7 and 15):**
+  - One unpadded stream per rectangle through any HOST_DATAn register; data
+    past the rectangle is dropped.
+  - Mono: memory byte order, BYTE_PIX_ORDER per byte, packed or byte-aligned
+    rows. Colour: packed little-endian pixels, 24 bpp as a 3-byte stream.
+  - HOST_BIG_ENDIAN_EN: per pixel at 16 and 32 bpp, nothing at 8 bpp, never
+    mono. The GMC keeps the bit.
+  - Bottom to top works; right to left is scrambled (undefined).
+  - HOST_DATA_LAST finishes a short rectangle from an 8-dword buffer that
+    keeps its contents between transfers; it doesn't stop the transfer.
+  - Without HOST_DATA_LAST, data goes in 4-dword units and drawing starts at 8
+    dwords or the rectangle's full count; a partial unit leaves the engine
+    waiting. VRAM access then hangs the bus, and a GUI soft reset recovers
+    it.
+- **24 bpp:** solid fills and colour host data work, pitch in 8-byte units.
 
 ## Suggested probe checklist
 
@@ -227,7 +243,8 @@ Done: BAR sizes, the register aperture copies, the config mirror (items 1–3
 of the original list), CONFIG_MEMSIZE, the reset values the Open Firmware
 setup reads, and GUI_STAT after that setup (idle, 0x40 free FIFO entries).
 The 2D register readback, fills, ROPs, scissors, write mask, colour compare
-(item 13), brushes (item 6) and blits were done on 2026-12-09 (see above).
+(item 13), brushes (item 6), blits and host data (items 7 and 15) were done
+on 2026-12-09 (see above).
 
 1. What follows the image in the option ROM EEPROM (past 0x12800).
 2. Reset values of every other register in 0x0000–0x01FF and of the PLL
@@ -237,7 +254,8 @@ The 2D register readback, fills, ROPs, scissors, write mask, colour compare
 5. OFFSET_FLIP_CNTL behaviour.
 6. The 3D stipple's BRUSH_Y_X fields and bit order (contradiction 4). The 2D
    brushes are done.
-7. HOST_BIG_ENDIAN_EN at 8/16/24/32 bpp, colour and mono.
+7. ~~HOST_BIG_ENDIAN_EN at 8/16/24/32 bpp, colour and mono~~: done except
+   24 bpp.
 8. A CCE PAINT vs PAINT_MULTI with known operands, to settle the
    inclusive/exclusive edges.
 9. A textured triangle with known S/T, RHW and filters, read back pixel by
@@ -252,6 +270,8 @@ The 2D register readback, fills, ROPs, scissors, write mask, colour compare
 13. ~~Colour compare HILITE and CMP_EQ_FLIP~~: done. The GL has neither.
 14. What DEFAULT_PITCH bit 16 and DST_PITCH bits 18:16 do. They read back but
     aren't documented.
-15. Host data, next in the pcipoke plan: item 7, plus DST_X/DST_Y after a
-    host data rectangle. Then mono expansion from memory, Bresenham lines and
-    24 bpp 2D.
+15. ~~Host data~~: done. Next in the pcipoke plan: Bresenham lines (last
+    pixel, line patterns, BRUSH_SCALE), then GMC load semantics (item 11),
+    mono expansion from memory, 24 bpp brushes and blits.
+16. Whether a colour host data transfer stopped short of both 8 dwords and
+    its full count draws nothing, as a mono one does (the start rule above).

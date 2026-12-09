@@ -20,7 +20,8 @@ Claude analyzed the following to generate this:
   Mac OS 9 RAVE)
 - Register probes of a real Apple OEM Rage 128 GL PCI card in an x86 test rig
   (pcipoke), including a replay of its Open Firmware setup captured in MAME,
-  and 2D engine drawing on it read back from VRAM
+  and 2D engine drawing on it read back from VRAM (fills, brushes, blits and
+  host data)
 
 ## Introduction
 
@@ -106,9 +107,9 @@ The source for these notes:
   card was brought up by replaying the Open Firmware setup as captured in
   MAME (see [mac-drivers.md](mac-drivers.md));
 - 2D engine probes on the same card through direct register writes: register
-  readback, fills, ROPs, scissors, write mask, colour compare, brushes and
-  blits. Each run was recorded and replayed in MAME to compare the two
-  access by access.
+  readback, fills, ROPs, scissors, write mask, colour compare, brushes,
+  blits and host data. Each run was recorded and replayed in MAME to compare
+  the two access by access.
 
 The emulation boots Mac OS 9 to the desktop with 2D and RAVE 3D acceleration,
 on both the B&W G3 driver and MAME's Beige G3 (through a PCI slot patch). It

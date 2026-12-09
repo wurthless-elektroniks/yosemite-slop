@@ -224,8 +224,9 @@ in 23:16. On the card those are the only bits that read back
 (0xE003_0F0F and 0x00FF_0700) **[H]**.
 
 The 2D engine draws datatypes 2, 3, 4 and 6 (8, 15, 16 and 32 bpp) as
-expected, with fills, ROPs and brushes checked in all four **[H]**. 24 bpp
-hasn't been tried.
+expected, with fills, ROPs and brushes checked in all four **[H]**. Datatype 5
+(24 bpp) works too, for solid fills and colour host data, with 3-byte
+little-endian pixels **[H]**. 24 bpp brushes and blits haven't been tried.
 
 ### Source datatypes
 
@@ -269,7 +270,8 @@ count loses 8 bytes per row, so 3 units draw at 16 bytes per row and 5 units
 at 32.
 
 At 24 bpp the pitch is taken as units of 8 *bytes* rather than 8 pixels
-**[A]**.
+**[H]** (checked with 24 units drawing 192-byte rows; whether the 16-byte
+rounding applies at 24 bpp hasn't been tried).
 
 Coordinates are signed 16-bit. There are many aliases, which differ in
 packing and in whether they start the operation:
@@ -293,8 +295,10 @@ writes load the separate registers **[H]**.
 
 **Fills and blits leave DST_X, DST_Y, SRC_X and SRC_Y unchanged** **[H]**.
 This was checked after solid fills in every depth with both size triggers, and
-after 256 blits. An earlier assumption had DST_Y moving on by the rectangle's
-height, which is wrong. Host data rectangles haven't been checked yet.
+after 256 blits. **Host data rectangles leave them unchanged too** **[H]**: in
+every depth, mono and colour, every direction, complete or cut short. An
+earlier assumption had DST_Y moving on by the rectangle's height (after the
+last row for host data), which is wrong.
 
 ### DP_CNTL 0x16C0 **[P]**
 
@@ -526,8 +530,9 @@ An operation starts when a width/height register is written (table above).
 - **Mono expansion from memory:** DP_SRC_SOURCE = 2 with SRC_DATATYPE 0 or 1.
   The mono bitmap pitch is SRC_PITCH × 8 × 8 *bits* per row **[A]**.
 - **Host data:** DP_SRC_SOURCE = 3 or 4. The rectangle waits for data at
-  `HOST_DATA0–7` 0x17C0–0x17DC (any of them), ended by `HOST_DATA_LAST`
-  0x17E0 **[M]**.
+  `HOST_DATA0–7` 0x17C0–0x17DC (any of them, one stream), with
+  `HOST_DATA_LAST` 0x17E0 marking the end **[M]**. How the card takes it is
+  below, under "Host data" **[H]**.
 
 ### Screen-to-screen copies **[H]**
 
@@ -548,21 +553,74 @@ snapshot of the source, like strict pixel order, or like neither:
 
 An emulator can do anything there.
 
-### Host data formats
+### Host data **[H]**
+
+All of this was measured with direct register writes on the real card: 8, 15,
+16, 24 and 32 bpp, colour and mono, about 100 cases over three runs, each one
+also replayed in MAME and compared.
+
+**One stream per rectangle.** Every HOST_DATAn register feeds the same
+stream, in any mix. Rows are not padded: a row may end in the middle of a
+dword and the next row carries on from there. Data sent after the rectangle
+is complete is dropped.
+
+**Colour** data is packed little-endian pixels: four per dword at 8 bpp, two
+at 15/16 bpp, one at 32 bpp, and at 24 bpp a byte stream of three bytes per
+pixel. DP_SRC_SOURCE 4 (byte-aligned) changes nothing for colour data.
 
 **Mono** data is a stream of bytes in memory order. Each dword is taken as its
-4 bytes, low address first, and bits within a byte follow BYTE_PIX_ORDER.
+4 bytes, low address first, and bits within a byte follow BYTE_PIX_ORDER (MSB
+first unless it's set). With DP_SRC_SOURCE 3 the bits run on across rows; with
+4 each row starts on a fresh byte. SRC_DATATYPE 0 draws clear bits in
+DP_SRC_BKGD_CLR, 1 leaves them alone. Set bits draw DP_SRC_FRGD_CLR. The ROP
+sees the expanded colour as S.
 
-**HOST_BIG_ENDIAN_EN does not affect mono data.** The Mac OS 9 accelerator
-sends the same unswapped glyph and icon bitmaps at 8 bpp (bit clear) and at 16
-and 32 bpp (bit set) **[D]**.
+**HOST_BIG_ENDIAN_EN** (DP_DATATYPE bit 29) swaps colour data within each
+pixel: the two bytes of each 16 bpp pixel, all four bytes of a 32 bpp pixel,
+nothing at 8 bpp. It never affects mono data. A GMC write leaves the bit
+alone. This is what the Mac OS 9 accelerator relies on: it copies big-endian
+pixels into its command buffers unswapped, sets the bit at 16 and 32 bpp, and
+sends the same unswapped glyph and icon bitmaps at every depth **[D]**. Its
+effect at 24 bpp hasn't been tried.
 
-**Colour** data is packed pixels. With HOST_BIG_ENDIAN_EN, each 16 bpp pixel
-is byte-swapped (swap mode 1), and 32 bpp pixels are fully reversed. Mac OS 9
-copies big-endian pixels into its command buffers unswapped and sets the bit
-at 16 and 32 bpp only **[D]**. What happens at 24 bpp isn't known.
+**Scissor, ROP, write mask:** as for any other source. Clipped pixels still
+use up their data.
 
-24 bpp colour data is a byte stream, three bytes per pixel **[A]**.
+**Direction:** bottom to top works, with DST_Y_X as the bottom row. **Right to
+left is broken.** The engine writes aligned 16-byte blocks from right to
+left, but fills each block left to right. The first slot of every block gets
+a value that isn't in the data, and the rows drift out of step. Drivers
+always send host data left to right, so an emulator can do anything there.
+
+**The 8-dword buffer and HOST_DATA_LAST.** The engine keeps host data in an
+8-dword buffer. Each transfer fills it from slot 0, and it keeps its contents
+between transfers. **HOST_DATA_LAST does not cut a short transfer off.** The
+engine finishes the rectangle by going round the buffer again. So with 8 or
+more dwords sent, the last 8 repeat until the rectangle is full. With fewer,
+the slots this transfer didn't write still hold an earlier transfer's data,
+which comes round too. Leftovers are stored in the form the earlier transfer
+left them. The bit order seems to be applied as data goes in: colour dwords
+replayed in an MSB-first mono transfer came out with each byte's bits
+reversed, and in an LSB-first one they didn't.
+
+**Without HOST_DATA_LAST** (none of this happens when a driver sends exactly
+the data the rectangle needs, or ends with HOST_DATA_LAST):
+
+- The engine draws in whole 4-dword units, for colour and mono alike. Data
+  that ends partway through a unit leaves the engine busy, waiting for the
+  rest, even when the rectangle already has every pixel it needs. 4, 12, 16,
+  48, 52 and 104 dwords completed; 5, 6, 9, 21, 39 and 65 hung, each sent
+  exactly as the rectangle needed.
+- It only starts drawing once 8 dwords (a full buffer) or all of the
+  rectangle's data are in. Mono 6 of 12 drew nothing; 9 of 9 drew 8; colour
+  6 of 6 drew 4. This is the least certain rule: no colour transfer has yet
+  stopped short of both.
+- While it waits, its FIFO is empty but GUI_STAT stays busy, and a pixel
+  cache flush never finishes. **A VRAM access then hangs the PCI bus.** A GUI
+  soft reset (without the usual flush first) clears it. If the engine had
+  stopped partway through a row, the reset loses the aligned 16 bytes of VRAM
+  holding the last pixel drawn, apparently a pixel cache line not yet written
+  back. Stopped at the end of a row, it loses nothing.
 
 ## Bresenham lines
 
