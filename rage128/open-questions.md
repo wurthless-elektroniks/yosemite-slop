@@ -18,12 +18,18 @@ have moved to the end.
 **Test:** write CRTC_OFFSET mid-frame with the bit clear, then set. Watch
 GUI_TRIG_OFFSET (CRTC_OFFSET bit 30, "flip pending") and the picture.
 
-### 4. BRUSH_Y_X layout
+### 4. BRUSH_Y_X layout for the 3D stipple
 
-- The 2D pattern code takes Y from bits 12:8.
-- Mac OS 9's 3D stipple writes Y in bits 20:16.
-- The manual describes BRUSH_Y_X at 0x1474. Its field layout should settle
-  which reading is right, so **check the manual first**.
+- **Real card [H]:** 2D patterns take X from bits 4:0 and Y from bits 12:8,
+  and ignore bits 20:16 (see [2d-engine.md](2d-engine.md)).
+- **Driver [D]:** Mac OS 9's RAVE engine writes the polygon stipple origin
+  with Y in bits 20:16, and the emulation reads it there for 3D.
+
+Either the 3D stipple reads the origin differently from 2D, or Mac OS 9's Y
+offset has no effect on hardware. **Test:** a stippled triangle with a
+nonzero Y origin in bits 20:16, then in bits 12:8, read back. The stipple bit
+order (see [3d-engine.md](3d-engine.md)) can be checked in the same run. In
+2D, the bit order applies per byte for the 32-pixel brushes.
 
 ### 5. PLL VCO range
 
@@ -39,14 +45,6 @@ The reference itself is settled (29.498 MHz on the Apple card, see below).
 
 The Apple card reports PCI revision 0. ATI's Win9x driver only knows GL/VR
 revisions 2 and 3.
-
-### 7. DST/SRC_PITCH_OFFSET offset units
-
-The manual's two descriptions disagree: 32-byte aligned vs 64-bit words. The
-emulation uses 32-byte units for both, which works for every driver tested.
-That suggests 32 bytes, at least for DST.
-
-**Test:** blit from a SRC_PITCH_OFFSET with an odd 32-byte offset.
 
 ### 8. Conflicting notes on Mac OS 9's SETUP_CNTL
 
@@ -106,7 +104,6 @@ monitor attached.
 
 **2D engine**
 
-- The pattern origin (BRUSH_Y_X) is added to screen coordinates.
 - The CNTL packet brush operands: one colour for FG_LA mono brushes, a
   BRUSH_Y_X dword when GMC bit 31 is set.
 - PAINT takes two corners, where PAINT_MULTI takes a position and size.
@@ -116,8 +113,6 @@ monitor attached.
 - POLYLINE points as (y << 16) | x, with DP_CNTL DST_LAST_PEL deciding whether
   the final point is drawn.
 - Copy direction for CCE BITBLT_MULTI. The microcode chooses on hardware.
-- Memory-source rectangles ignore SRC_X/SRC_Y and the source scissor when the
-  ROP doesn't use the source.
 - HOST_BIG_ENDIAN_EN swaps colour host data per pixel and leaves mono host data
   alone. 24 bpp behaviour is unknown.
 - SCALE_PITCH units, 0x1A20 as the scaler source format, and blending only
@@ -154,8 +149,11 @@ These are worth characterising on hardware if anyone has the time.
   programs RED_X_INC … ALPHA_START (0x1A40–0x1A6C) and a trigger that hasn't
   been decoded.
 - Trapezoid and small-text GUI primitives, and the NEXT_CHAR packet.
-- Colour compare function 7 (CMP_EQ_FLIP) and CLR_CMP_SRC values 2 ("Src and
-  Dst") and 3 (HILITE). Their exact behaviour isn't documented.
+- 2D brush codes 14 and 15 used directly. The card draws an odd mix of two
+  brush formats (see [2d-engine.md](2d-engine.md)). Nothing is known to use it.
+- Wrong-direction overlapping blits. On the card the result depends on a
+  read-ahead race and doesn't always repeat. The emulation copies in strict
+  pixel order.
 - The DP_CNTL trapezoid, polyline and anti-aliasing bits.
 - Scaler blocks: source tiling, the source start phase when filtering, YUV
   sources.
@@ -186,6 +184,40 @@ rig. The details are in the other files, tagged **[H]**.
 - **Status 0x0290, capability pointer 0x5C, subsystem B530:0408, revision 0**
   straight from the card.
 
+## Settled on a real card: the 2D engine (2026-12-09)
+
+Measured with direct register writes in the pcipoke rig and checked against
+the emulation by replaying the recorded accesses in MAME. The details are in
+[2d-engine.md](2d-engine.md), tagged **[H]**.
+
+- **DST/SRC_PITCH_OFFSET offset units (was contradiction 7):** 32 bytes for
+  both.
+- **Every pitch rounds down to a multiple of 16 bytes.** At 8 bpp an odd
+  number of 8-pixel units loses 8 bytes per row.
+- **DEFAULT_OFFSET and DST_OFFSET** keep bits 25:4.
+- **Register readback:** the packed write-only forms (DST/SRC_PITCH_OFFSET,
+  DST_Y_X, SC_TOP_LEFT, SC_BOTTOM_RIGHT) read 0. There are read masks on
+  DP_DATATYPE, DP_MIX, DP_CNTL, CLR_CMP_CNTL, AUX_SC_CNTL and the default
+  scissor, and the GMC reads bit 31 as 0. GMC bit 15 is DP_DATATYPE bit 31.
+- **A GUI soft reset** changes no readable 2D register.
+- **DST_X/DST_Y and SRC_X/SRC_Y** stay where they were after fills and blits.
+  Host data is still to be checked.
+- **ROP3, fill directions, scissors and the write mask:** as described. All
+  256 ROPs are right, the scissor edges are inclusive, and a backwards
+  rectangle starts at its far corner.
+- **Colour compare (was "not emulated"):** the GL has no HILITE or
+  CMP_EQ_FLIP. CLR_CMP_SRC picks the destination test, the source test, both,
+  or neither. Functions 2, 3, 6 and 7 always pass as source functions and
+  never pass as destination functions. The source test reads the memory
+  source, even in fills. Mac OS 9's transparent blits are unaffected.
+- **Brushes (was probe item 6):**
+  - The origin is X in 4:0 and Y in 12:8, added to screen coordinates.
+  - 1×8 brushes are columns.
+  - Undocumented codes 2/3 and 11 are 8×1 rows.
+  - The 32-pixel mono brushes use the bit order per byte.
+- **Blits:** a ROP without a source ignores SRC_X/SRC_Y and the source
+  scissor. Wrong-way overlapping copies are undefined.
+
 ## Suggested probe checklist
 
 To run on a real Rage 128 GL. Anything marked **[A]** in the other files is
@@ -194,6 +226,8 @@ fair game; these are the ones that matter most for an emulator.
 Done: BAR sizes, the register aperture copies, the config mirror (items 1–3
 of the original list), CONFIG_MEMSIZE, the reset values the Open Firmware
 setup reads, and GUI_STAT after that setup (idle, 0x40 free FIFO entries).
+The 2D register readback, fills, ROPs, scissors, write mask, colour compare
+(item 13), brushes (item 6) and blits were done on 2026-12-09 (see above).
 
 1. What follows the image in the option ROM EEPROM (past 0x12800).
 2. Reset values of every other register in 0x0000–0x01FF and of the PLL
@@ -201,8 +235,8 @@ setup reads, and GUI_STAT after that setup (idle, 0x40 free FIFO entries).
 3. CONFIG_CNTL revision bits, MEM_CNTL at power-on.
 4. GUI_STAT, PM4_STAT and 0x0740 when idle, in each PM4_BUFFER_CNTL mode.
 5. OFFSET_FLIP_CNTL behaviour.
-6. Mono 8×8 / 32×32 brush bit order and BRUSH_Y_X fields (draw a known pattern
-   with nonzero origins, read VRAM back).
+6. The 3D stipple's BRUSH_Y_X fields and bit order (contradiction 4). The 2D
+   brushes are done.
 7. HOST_BIG_ENDIAN_EN at 8/16/24/32 bpp, colour and mono.
 8. A CCE PAINT vs PAINT_MULTI with known operands, to settle the
    inclusive/exclusive edges.
@@ -215,5 +249,9 @@ setup reads, and GUI_STAT after that setup (idle, 0x40 free FIFO entries).
     GMC apply (contradiction 9).
 12. Write DST_PITCH_OFFSET_C / DP_GUI_MASTER_CNTL_C / SC_*_C and read the 2D
     registers back, and the reverse.
-13. Colour compare HILITE and CMP_EQ_FLIP: fill a rectangle holding two known
-    colours with each mode and read VRAM back.
+13. ~~Colour compare HILITE and CMP_EQ_FLIP~~: done. The GL has neither.
+14. What DEFAULT_PITCH bit 16 and DST_PITCH bits 18:16 do. They read back but
+    aren't documented.
+15. Host data, next in the pcipoke plan: item 7, plus DST_X/DST_Y after a
+    host data rectangle. Then mono expansion from memory, Bresenham lines and
+    24 bpp 2D.

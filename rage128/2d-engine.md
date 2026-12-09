@@ -53,6 +53,13 @@ application: the two cards have different Mac OS drivers.
 An emulator that finishes every operation at once can return 64 here (all
 free, idle).
 
+### Soft reset **[H]**
+
+The XFree86 r128 sequence (force the GUI clocks on in MCLK_CNTL, pulse
+GEN_RESET_CNTL SOFT_RESET_GUI, restore both) leaves the engine idle with 64
+free FIFO entries. It **changes no readable 2D register**: state written
+before the reset reads back the same afterwards.
+
 ### FLUSH_1..FLUSH_7 0x1704–0x171C **[M]**
 
 FLUSH_1 blocks FIFOed writes until the level-1 engines are idle. Drivers use
@@ -116,28 +123,34 @@ OS X writes a fence stamp to SCRATCH_REG0 after each command buffer **[D]**.
 This one register sets most of the operation. It is an alias for fields of
 DP_DATATYPE and DP_MIX, plus "load default" controls.
 
-| Bits | Field | Notes |
-|------|-------|-------|
-| 0 | SRC_PITCH_OFFSET_CNTL | 0 = load SRC offset/pitch from DEFAULT_OFFSET/DEFAULT_PITCH |
-| 1 | DST_PITCH_OFFSET_CNTL | 0 = load DST offset/pitch from defaults |
-| 2 | SRC_CLIPPING | 0 = source scissor = DEFAULT_SC_BOTTOM_RIGHT |
-| 3 | DST_CLIPPING | 0 = destination scissor = (0,0)–DEFAULT_SC_BOTTOM_RIGHT |
-| 7:4 | BRUSH_DATATYPE | → DP_DATATYPE 11:8 |
-| 11:8 | DST_DATATYPE | → DP_DATATYPE 3:0 |
-| 13:12 | SRC_DATATYPE | → DP_DATATYPE 17:16 |
-| 14 | BYTE_PIX_ORDER | → DP_DATATYPE 30. 1 = LSB first for mono data |
-| 15 | CONVERSION_TEMP | |
-| 23:16 | ROP3 | → DP_MIX 23:16 |
-| 26:24 | DP_SRC_SOURCE | → DP_MIX 10:8 |
-| 27 | GMC_3D_FCN_EN | 0 clears SCALE_3D_FCN, Z_EN and STENCIL_EN |
-| 28 | CLR_CMP_CNTL_DIS | 1 loads CLR_CMP_CNTL = 0 and CLR_CMP_MSK = 0xFFFFFFFF (see below) |
-| 29 | AUX_CLIP_DIS | 1 loads AUX_SC_CNTL = 0 (see below) |
-| 30 | WR_MSK_DIS | 1 loads DP_WRITE_MASK = 0xFFFFFFFF **[M]** (see below) |
-| 31 | LD_BRUSH_Y_X | A BRUSH_Y_X dword is present in the PM4 packet |
+| Bits  | Field                 | Notes                                                             |
+|-------|-----------------------|-------------------------------------------------------------------|
+| 0     | SRC_PITCH_OFFSET_CNTL | 0 = load SRC offset/pitch from DEFAULT_OFFSET/DEFAULT_PITCH       |
+| 1     | DST_PITCH_OFFSET_CNTL | 0 = load DST offset/pitch from defaults                           |
+| 2     | SRC_CLIPPING          | 0 = source scissor = DEFAULT_SC_BOTTOM_RIGHT                      |
+| 3     | DST_CLIPPING          | 0 = destination scissor = (0,0)–DEFAULT_SC_BOTTOM_RIGHT           |
+| 7:4   | BRUSH_DATATYPE        | → DP_DATATYPE 11:8                                                |
+| 11:8  | DST_DATATYPE          | → DP_DATATYPE 3:0                                                 |
+| 13:12 | SRC_DATATYPE          | → DP_DATATYPE 17:16                                               |
+| 14    | BYTE_PIX_ORDER        | → DP_DATATYPE 30. 1 = LSB first for mono data                     |
+| 15    | CONVERSION_TEMP       | → DP_DATATYPE 31 **[H]**                                          |
+| 23:16 | ROP3                  | → DP_MIX 23:16                                                    |
+| 26:24 | DP_SRC_SOURCE         | → DP_MIX 10:8                                                     |
+| 27    | GMC_3D_FCN_EN         | 0 clears SCALE_3D_FCN, Z_EN and STENCIL_EN                        |
+| 28    | CLR_CMP_CNTL_DIS      | 1 loads CLR_CMP_CNTL = 0 and CLR_CMP_MSK = 0xFFFFFFFF (see below) |
+| 29    | AUX_CLIP_DIS          | 1 loads AUX_SC_CNTL = 0 (see below)                               |
+| 30    | WR_MSK_DIS            | 1 loads DP_WRITE_MASK = 0xFFFFFFFF **[M]** (see below)            |
+| 31    | LD_BRUSH_Y_X          | A BRUSH_Y_X dword is present in the PM4 packet. Reads 0 **[H]**   |
 
-The mapping into DP_DATATYPE / DP_MIX bit positions is how the emulation does
-it, and it's consistent with r128_reg.h **[D]**. A GMC write reloads the
-defaults *at the time of the write* **[A]**.
+The mapping into DP_DATATYPE / DP_MIX bit positions is the one in
+r128_reg.h **[D]**, and the card does it that way in both directions **[H]**:
+
+- Writing the GMC sets the DP_DATATYPE and DP_MIX fields.
+- Writing DP_DATATYPE or DP_MIX changes what the GMC reads.
+- Reading the GMC rebuilds bits 26:4 from DP_DATATYPE and DP_MIX. Bits 3:0
+  and 30:27 read as last written, and bit 31 reads 0.
+
+A GMC write reloads the defaults *at the time of the write* **[A]**.
 
 ### Bits 28–30 are loads, not switches
 
@@ -179,11 +192,11 @@ Whether 2D writes reach the context copies (the other direction) isn't known
 **[A]**. The emulation doesn't do that, which leaves the Mac OS 9 3D path,
 checked against real hardware, unchanged.
 
-| Register | Notes |
-|----------|-------|
-| `DEFAULT_OFFSET` 0x16E0 | |
-| `DEFAULT_PITCH` 0x16E4 | 10 bits |
-| `DEFAULT_SC_BOTTOM_RIGHT` 0x16E8 | Right in 12:0, bottom in 28:16. Reset 0x1FFF_1FFF **[A]** |
+| Register                         | Notes                                                                                      |
+|----------------------------------|--------------------------------------------------------------------------------------------|
+| `DEFAULT_OFFSET` 0x16E0          | Bytes. Keeps bits 25:4 only, so 0x8004 draws at 0x8000 **[H]**                             |
+| `DEFAULT_PITCH` 0x16E4           | 10 bits, units of 8 pixels. Bit 16 also reads back; its meaning is unknown **[H]**         |
+| `DEFAULT_SC_BOTTOM_RIGHT` 0x16E8 | Right in 13:0, bottom in 29:16 (14 bits each read back **[H]**). Reset 0x1FFF_1FFF **[A]** |
 
 ### Destination datatypes **[M]**
 
@@ -207,7 +220,12 @@ Types 7–15 are 3D only **[M]**.
 `DP_DATATYPE` 0x16C4 **[P]**: destination datatype in 3:0, brush datatype in
 11:8, source datatype in 17:16, HOST_BIG_ENDIAN_EN in 29, BYTE_PIX_ORDER in 30,
 CONVERSION_TEMP in 31. `DP_MIX` 0x16C8 **[P]**: DP_SRC_SOURCE in 10:8, ROP3
-in 23:16.
+in 23:16. On the card those are the only bits that read back
+(0xE003_0F0F and 0x00FF_0700) **[H]**.
+
+The 2D engine draws datatypes 2, 3, 4 and 6 (8, 15, 16 and 32 bpp) as
+expected, with fills, ROPs and brushes checked in all four **[H]**. 24 bpp
+hasn't been tried.
 
 ### Source datatypes
 
@@ -231,16 +249,24 @@ These are ignored when SCALE_3D_FCN ≠ 0.
 
 ## Surfaces, pitch and coordinates
 
-| Register | Notes |
-|----------|-------|
-| `DST_OFFSET` 0x1404, `SRC_OFFSET` 0x15AC | Byte offsets, 26 bits |
-| `DST_PITCH` 0x1408, `SRC_PITCH` 0x15B0 | 10 bits, units of **8 pixels** |
-| `DST_PITCH_OFFSET` 0x142C, `SRC_PITCH_OFFSET` 0x1428 | Combined form: offset in 20:0, pitch in 30:21 (pixels/8), tile in bit 31 **[M]** |
+| Register                                             | Notes                                                                                                         |
+|------------------------------------------------------|---------------------------------------------------------------------------------------------------------------|
+| `DST_OFFSET` 0x1404, `SRC_OFFSET` 0x15AC             | Byte offsets. DST_OFFSET keeps bits 25:4 only **[H]**                                                         |
+| `DST_PITCH` 0x1408, `SRC_PITCH` 0x15B0               | 10 bits, units of **8 pixels**. DST_PITCH bits 18:16 also read back; their meaning is unknown **[H]**         |
+| `DST_PITCH_OFFSET` 0x142C, `SRC_PITCH_OFFSET` 0x1428 | Combined form: offset in 20:0, pitch in 30:21 (pixels/8), tile in bit 31 **[M]**. Write-only: reads 0 **[H]** |
 
 The manual contradicts itself on the units of the packed offset. The DST
 description says 32-byte aligned; the SRC description says 64-bit words.
-Treating both as **32-byte units** (`offset = field << 5`) works with every
-driver tested **[D]/[A]**.
+On the card both are **32-byte units** (`offset = field << 5`) **[H]**:
+
+- a fill through DST_PITCH_OFFSET lands at the field × 32;
+- blits read their source at the SRC_PITCH_OFFSET field × 32.
+
+**Every pitch is rounded down to a multiple of 16 bytes** **[H]**. That holds
+for the source, destination and default pitches alike. The byte pitch is
+`(units × 8 × bytes per pixel) & ~15`. Only 8 bpp is affected: an odd unit
+count loses 8 bytes per row, so 3 units draw at 16 bytes per row and 5 units
+at 32.
 
 At 24 bpp the pitch is taken as units of 8 *bytes* rather than 8 pixels
 **[A]**.
@@ -261,8 +287,14 @@ packing and in whether they start the operation:
 | `DST_HEIGHT_Y` 0x15A0 | H in 29:16, Y in 15:0 | **yes** |
 | `DST_WIDTH_X` 0x1588, `DST_WIDTH_X_INCY` 0x159C | W in 29:16, X in 15:0 | **yes** |
 
-After a rectangle, DST_Y moves on by its height in the Y direction (so stacked
-rectangles can be drawn with one coordinate write each) **[A]**.
+DST_X, DST_Y and the separate scissors keep 14 bits **[H]**. The packed
+write-only forms DST_Y_X, SC_TOP_LEFT and SC_BOTTOM_RIGHT read 0, and their
+writes load the separate registers **[H]**.
+
+**Fills and blits leave DST_X, DST_Y, SRC_X and SRC_Y unchanged** **[H]**.
+This was checked after solid fills in every depth with both size triggers, and
+after 256 blits. An earlier assumption had DST_Y moving on by the rectangle's
+height, which is wrong. Host data rectangles haven't been checked yet.
 
 ### DP_CNTL 0x16C0 **[P]**
 
@@ -285,6 +317,13 @@ rectangles can be drawn with one coordinate write each) **[A]**.
 The emulation uses bits 0–2 and 5 only. The trapezoid, polyline and
 anti-aliasing bits aren't modelled.
 
+On the Rage 128 GL only bits 8:0, 15, 16 and 17 read back **[H]**. Bit 18 and
+the anti-aliasing fields don't, so they may be Rage 128 Pro additions.
+
+With right-to-left or bottom-to-top directions, DST_X/DST_Y (and SRC_X/SRC_Y
+for blits) give the **far corner**: the rightmost column or the bottom row
+that is drawn first **[H]**.
+
 Alias `DP_CNTL_XDIR_YDIR_YMAJOR` 0x16D0 packs the same three bits at 31 (X
 dir), 15 (Y dir) and 2 (Y major).
 
@@ -299,13 +338,23 @@ Overlapping screen-to-screen copies need the directions chosen by the driver
 | `SC_TOP_LEFT` 0x16EC, `SC_BOTTOM_RIGHT` 0x16F0 | Packed (Y in 31:16, X in 15:0) |
 | `SRC_SC_RIGHT` 0x1654, `SRC_SC_BOTTOM` 0x165C, `SRC_SC_BOTTOM_RIGHT` 0x16F4 | Source scissor |
 
+All the edges are inclusive, both for the main scissor (GMC DST_CLIPPING set)
+and for the default scissor (DEFAULT_SC_BOTTOM_RIGHT) **[H]**.
+
 Negative coordinates are never drawn **[A]**.
 
-The source scissor only matters when the ROP actually uses the source. The Mac
-OS 9 accelerator paints with DP_SRC_SOURCE = memory and ROP 0xF0 (PATCOPY).
-It leaves SRC_X/SRC_Y wherever the last blit ended. If those stale source
-coordinates are clipped against SRC_SC_BOTTOM_RIGHT, later fills come out
-short **[D]**.
+The source scissor works like the destination scissor, applied to the source
+position **[H]**. It is SRC_SC_BOTTOM_RIGHT with GMC SRC_CLIPPING set,
+DEFAULT_SC_BOTTOM_RIGHT otherwise. A source pixel outside it, or at a negative
+coordinate, leaves its destination pixel alone.
+
+The source scissor only matters when the ROP actually uses the source **[H]**.
+A memory-source rectangle whose ROP has no S term draws like a fill. It
+ignores SRC_X/SRC_Y and the source scissor completely. The Mac OS 9
+accelerator depends on this **[D]**. It paints with DP_SRC_SOURCE = memory and
+ROP 0xF0 (PATCOPY), and leaves SRC_X/SRC_Y wherever the last blit ended. If
+those stale source coordinates were clipped against SRC_SC_BOTTOM_RIGHT, later
+fills would come out short. The colour compare is the exception (see below).
 
 ### Auxiliary scissors (AUX_SC_CNTL 0x1660, AUXn_SC_* from 0x1664)
 
@@ -313,8 +362,8 @@ Three extra rectangles: AUX1 at 0x1664, AUX2 at 0x1674, AUX3 at 0x1684. Each
 has LEFT, RIGHT, TOP and BOTTOM in consecutive dwords.
 
 In AUX_SC_CNTL, rectangle *i* has an enable bit at 2·*i* and a mode bit at
-2·*i*+1. Mode 0 is OR: the pixel must be inside at least one OR rectangle.
-Mode 1 is NAND: the pixel must be outside it. GMC bit 29 turns them all off.
+2·*i*+1. Only bits 5:0 read back **[H]**. Mode 0 is OR: the pixel must be
+inside at least one OR rectangle. Mode 1 is NAND: the pixel must be outside it. GMC bit 29 turns them all off.
 The Linux DRM uses them for cliprects **[D]**.
 
 ## Brushes (patterns)
@@ -326,43 +375,68 @@ The Linux DRM uses them for cliprects **[D]**.
 | `BRUSH_Y_X` 0x1474 | Pattern origin **[M]** |
 | `BRUSH_SCALE` 0x1470 | Pixels per BRUSH_X step in 7:0 (3D lines only, 0 = 256); start in 15:8 **[M]** |
 
-### Brush types (GMC 7:4) **[M]**
+### Brush types (GMC 7:4)
 
-| Value | Brush |
-|-------|-------|
-| 0 / 1 | 8×8 mono, FG/BG or FG/leave-alone |
-| 4 / 5 | 1×8 mono |
-| 6 / 7 | 32×1 mono (also used for line styles) |
-| 8 / 9 | 32×32 mono (the OpenGL polygon stipple, see 3D) |
-| 10 | 8×8 colour |
-| 12 | 1×8 colour |
-| 13 | Solid (DP_BRUSH_FRGD_CLR) |
-| 15 | None. Reserved for the PM4 parser to mean "no brush" |
+The manual **[M]** lists 0/1, 4–10, 12, 13 and 15. The card also draws
+codes 2, 3 and 11, which the manual leaves out **[H]**.
+
+| Value | Brush                                                              | Source  |
+|-------|--------------------------------------------------------------------|---------|
+| 0 / 1 | 8×8 mono, FG/BG or FG/leave-alone                                  | [M] [H] |
+| 2 / 3 | 8×1 mono: one row of 8 pixels                                      | [H]     |
+| 4 / 5 | 1×8 mono: one **column** of 8 pixels                               | [M] [H] |
+| 6 / 7 | 32×1 mono (also used for line styles)                              | [M] [H] |
+| 8 / 9 | 32×32 mono (the OpenGL polygon stipple, see 3D)                    | [M] [H] |
+| 10    | 8×8 colour                                                         | [M] [H] |
+| 11    | 8×1 colour: one row of 8 pixels                                    | [H]     |
+| 12    | 1×8 colour: one **column** of 8 pixels                             | [M] [H] |
+| 13    | Solid (DP_BRUSH_FRGD_CLR)                                          | [M] [H] |
+| 14    | Not a usable brush (see below)                                     | [H]     |
+| 15    | "None" for the PM4 parser. Draws the same as 14 when used directly | [M] [H] |
 
 Odd mono types leave background pixels alone.
 
-### Data layout **[A]** (matches the Mac OS 9 and NT drivers' output)
+### Data layout and origin **[H]**
 
+Measured with PATCOPY fills, at 32 bpp (8×8 mono also at 8 bpp, colour
+brushes in every depth). The Mac OS 9 and NT drivers' output fits it.
+
+- **Origin:** BRUSH_Y_X holds X in bits 4:0 and Y in bits 12:8. Bits 20:16
+  are ignored by 2D patterns. The pattern is aligned to the **screen**, not
+  the rectangle: pixel (*x*, *y*) uses pattern column *x* + BRUSH_X and row
+  *y* + BRUSH_Y, wrapped to the brush size.
 - **8×8 mono:** 8 bytes in BRUSH_DATA0–1, one byte per row. Row *r* is byte
   (*r* & 3) of dword *r* >> 2. Bit order within each byte follows
   BYTE_PIX_ORDER (MSB first by default).
-- **32×1 and 32×32 mono:** one dword per row. With MSB first, bit 31 is the
-  leftmost pixel. For 32×1, lines index by position along the line rather than
-  by X.
+- **8×1 mono:** byte 0 of BRUSH_DATA0, indexed by column, same bit order.
+- **1×8 mono:** byte 0 of BRUSH_DATA0, indexed by **row**: bit (*y* +
+  BRUSH_Y) & 7 decides the whole row. The manual's name reads as width × height.
+- **32×1 and 32×32 mono:** one dword per row (BRUSH_DATA0 for 32×1,
+  BRUSH_DATA*r* for row *r* of 32×32). Pixel *i* of a row is in byte *i* >> 3
+  of the dword, and **the bit order applies per byte**: MSB first takes bit 7
+  − (*i* & 7) of that byte, LSB first takes bit *i* & 7. So MSB first, the
+  leftmost pixel is dword bit 7, not bit 31. For 32×1, lines index by
+  position along the line rather than by X **[A]**.
 - **Colour brushes:** packed pixels at the destination depth, little-endian
-  through BRUSH_DATA (64 pixels for 8×8, 8 for 1×8).
-- **Origin:** the pattern is indexed by (screen X + BRUSH_X, screen Y +
-  BRUSH_Y). The emulation takes X from BRUSH_Y_X bits 4:0 and Y from bits
-  12:8 for 2D patterns, but from bits **20:16** for the 3D stipple, because
-  Mac OS 9's RAVE engine writes it that way. One of these is probably wrong.
-  See open questions.
+  through BRUSH_DATA. 8×8 takes pixel *row* × 8 + *column*, 8×1 pixel
+  *column*, and 1×8 pixel *row*.
+- **Codes 14 and 15** don't draw a pattern anyone would use. At 32 bpp with
+  origin 0, each pixel is BRUSH_DATA*n* ORed with the 8×8 colour pixel
+  [*n*][(*x* − rectangle left) & 7], where *n* = *y* & 7. That looks like two
+  brush decoders driving the bus at once. How the origin applies is unknown.
+  The emulation doesn't model this.
+
+The 3D polygon stipple is another matter. Mac OS 9's RAVE engine writes the
+stipple origin's Y in bits 20:16, and the emulation reads it there for 3D.
+That hasn't been checked on the card yet (see open questions and the 3D
+notes).
 
 ## ROP3 and the pixel write
 
 The ROP3 code works the usual Windows way: bit (P<<2 | S<<1 | D) of the code
 is the result for that combination of pattern, source and destination. All
-256 are valid. Useful ones: 0xCC SRCCOPY, 0xF0 PATCOPY, 0xAA (no-op, D), 0x66
-XOR, 0x5A PATINVERT.
+256 are valid, and all 256 match that rule on the card **[H]**. Useful ones:
+0xCC SRCCOPY, 0xF0 PATCOPY, 0xAA (no-op, D), 0x66 XOR, 0x5A PATINVERT.
 
 What the emulation does per pixel, in order:
 
@@ -373,35 +447,60 @@ What the emulation does per pixel, in order:
 5. Write mask (`DP_WRITE_MASK` 0x16CC; GMC bit 30 only loads it).
 6. Write.
 
+The write mask behaves as expected in every depth **[H]**: only the bits set
+in DP_WRITE_MASK change.
+
 ### Colour compare
 
-`CLR_CMP_CNTL` 0x15C0 **[P]**:
+`CLR_CMP_CNTL` 0x15C0. Only bits 2:0, 10:8 and 25:24 read back **[H]**.
 
-| Bits | Field |
-|------|-------|
-| 2:0 | CLR_CMP_FN_SRC: source function, against CLR_CMP_CLR_SRC |
-| 10:8 | CLR_CMP_FN_DST: destination function, against CLR_CMP_CLR_DST |
-| 25:24 | CLR_CMP_SRC: what the source function tests. 0 = destination, 1 = source, 2 = "Src and Dst", 3 = "HILITE" |
+| Bits  | Field                                                                 |
+|-------|-----------------------------------------------------------------------|
+| 2:0   | CLR_CMP_FN_SRC: source function, against CLR_CMP_CLR_SRC **[P]**      |
+| 10:8  | CLR_CMP_FN_DST: destination function, against CLR_CMP_CLR_DST **[P]** |
+| 25:24 | CLR_CMP_SRC: which functions apply (below) **[H]**                    |
 
-Functions **[P]**:
+The Rage 128 Pro guide **[P]** describes CLR_CMP_SRC as what the source
+function tests: "Src and Dst", and a "HILITE" mode with a CMP_EQ_FLIP function
+7. The Rage 128 GL does none of that. CLR_CMP_SRC picks which of the two tests
+apply, as the field does on the Radeon **[H]**:
 
-| Value | Meaning |
-|-------|---------|
-| 0 | Always draw |
-| 1 | Never draw |
-| 4 | Draw when equal to the compare colour |
-| 5 | Draw when not equal |
-| 7 | Source function only: CMP_EQ_FLIP. When equal, flip the destination bits set in the expanded DP_SRC_FRGD_CLR. For the destination function, 6 and 7 are reserved. |
+| CLR_CMP_SRC | A pixel is written when         |
+|-------------|---------------------------------|
+| 0           | the destination function passes |
+| 1           | the source function passes      |
+| 2           | both pass                       |
+| 3           | always (no test)                |
 
-The guide doesn't say how the two functions combine, or what "Src and Dst"
-and HILITE do. HILITE plus the flip function look built for QuickDraw's
-highlight mode (swap the background and highlight colours in one pass). No
-driver has been seen using them, and the emulation implements only functions
-0, 1, 4 and 5 and bit 24 of CLR_CMP_SRC.
+Functions **[H]**:
+
+| Value      | As the source function | As the destination function |
+|------------|------------------------|-----------------------------|
+| 0          | Always passes          | Always passes               |
+| 1          | Never passes           | Never passes                |
+| 4          | Passes when equal      | Passes when equal           |
+| 5          | Passes when not equal  | Passes when not equal       |
+| 2, 3, 6, 7 | Always passes          | Never passes                |
+
+So function 7 doesn't flip anything on this chip.
+
+What gets compared **[H]**:
+
+- The destination function tests the destination pixel against
+  CLR_CMP_CLR_DST.
+- The source function tests the **memory source pixel** at SRC_X/SRC_Y
+  against CLR_CMP_CLR_SRC. The source position steps along with the
+  destination. A fill reads it too, even with a ROP that doesn't use the
+  source. That's the one place a fill looks at SRC_X/SRC_Y. Only
+  DP_SRC_SOURCE = memory has been tried. The emulation doesn't clip that read
+  against the source scissor **[A]**.
+- Only the pixel's own bits are compared. At 8 bpp that's bits 7:0 of the
+  pixel, the compare colours and the mask.
 
 Compare colours are in `CLR_CMP_CLR_SRC` 0x15C4 and `CLR_CMP_CLR_DST` 0x15C8.
 The mask at 0x15CC is called `CLR_CMP_MSK` in the guide **[P]** (CLR_CMP_MASK
-in r128_reg.h). It applies to both tests and resets to 0xFFFFFFFF.
+in r128_reg.h). It applies to both tests and resets to 0xFFFFFFFF. All three
+keep 32 bits **[H]**.
 
 Functions 4 and 5 have the same polarity as on the mach64, where 4 means
 "destination ≠ compare colour" and a true compare keeps the destination.
@@ -410,7 +509,8 @@ Driver use **[D]**:
 
 - The Mac OS 9 accelerator uses CLR_CMP_CNTL = **0x0100_0005** for
   transparent blits: draw source pixels that differ from the key. The key is
-  the port's background colour.
+  the port's background colour. The card's rules give the same result as the
+  emulation's older ones for this value **[H]**.
 - Its text highlight uses the destination function alone (0x0000_0500 and
   0x0000_0400), with the compare mask selecting either the alpha byte or the
   RGB bytes. See [mac-drivers.md](mac-drivers.md).
@@ -419,7 +519,8 @@ Driver use **[D]**:
 
 An operation starts when a width/height register is written (table above).
 
-- **Solid / pattern fill:** source unused.
+- **Solid / pattern fill:** source unused, except by a source colour compare
+  (see above).
 - **Screen-to-screen blit:** DP_SRC_SOURCE = 2, colour source. Reads SRC_X/Y
   from SRC_OFFSET/PITCH.
 - **Mono expansion from memory:** DP_SRC_SOURCE = 2 with SRC_DATATYPE 0 or 1.
@@ -427,6 +528,25 @@ An operation starts when a width/height register is written (table above).
 - **Host data:** DP_SRC_SOURCE = 3 or 4. The rectangle waits for data at
   `HOST_DATA0–7` 0x17C0–0x17DC (any of them), ended by `HOST_DATA_LAST`
   0x17E0 **[M]**.
+
+### Screen-to-screen copies **[H]**
+
+Copies were checked in all four directions at 8 and 32 bpp, with sources at
+their own offsets and pitches. A copy acts pixel by pixel in the rectangle's
+direction, rows outer and columns inner. It reads each source pixel from
+memory as it stands at that moment. That's all an emulator needs when the
+copy doesn't overlap itself, or when it runs the safe way over its own source.
+Drivers always pick the safe direction.
+
+A copy run the wrong way over its own source has **no defined result**. It
+reads pixels it has already written. The engine reads ahead of its writes, by
+roughly 32–35 pixels at 8 bpp, racing the pixel cache. So rows come out like a
+snapshot of the source, like strict pixel order, or like neither:
+
+- At 8 bpp the result repeats from the same start.
+- At 32 bpp, vertical and diagonal copies don't even repeat.
+
+An emulator can do anything there.
 
 ### Host data formats
 

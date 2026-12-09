@@ -266,11 +266,14 @@ driver selects it **[D]**.
 
 Mac OS 9 rewrites BRUSH_Y_X for every primitive as the stipple origin: X in
 bits 4:0, **Y in bits 20:16**. It loads the rows bottom first, as Mesa does
-**[D]**.
+**[D]**. 2D patterns on the real card take Y from bits 12:8 and ignore bits
+20:16 **[H]**. Whether the 3D stipple differs hasn't been checked (see open
+questions).
 
 Bit order used **[A]**: for stipple column *x*, test bit
 `(x & ~7) | (~x & 7)` of the row dword. That's little-endian bytes, MSB first
-within each byte. Unverified.
+within each byte. The 2D 32×32 brush on the real card uses exactly that order
+(with BYTE_PIX_ORDER clear) **[H]**, so the stipple very likely does too.
 
 ## Texture units
 
