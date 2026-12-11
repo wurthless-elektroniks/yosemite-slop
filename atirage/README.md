@@ -25,6 +25,13 @@ The Rage 128 is a different design with a different register layout. Its notes a
 | [cifrun.zip](cifrun.zip)                               | **cifrun**: the Windows counterpart of macrun. A freestanding 32-bit Linux program that loads ATI3DCIF.DLL 4.10.2690, stubs its imports and logs every register write, with 21 CIF scenarios and fitting scripts in `analysis/`. The DLL is not included; see the zip's README.                                  |
 | [ragepro_tile_driver.py](ragepro_tile_driver.py)       | Port of the MACXDD32.DLL texture tiler. Checks it against the SDK Knight demo's tiler for every size, and checks the closed form in rage-pro-3d-registers.md. Needs the Knight port `ragepro_tile_check.py`, which is not in the repository.                                                                     |
 | [ati_unpack.zip](ati_unpack.zip)                       | Unpackers for ATI's self-extracting Win 3.1 driver installers (W31-3098.EXE kind): `ati_shr.py` (installer entries), `blast.py` (PKWARE DCL implode), `lh5.py` (LHA -lh0-/-lh5-).                                                                                                                                |
+| [imac-rom-rage-iic-init.md](imac-rom-rage-iic-init.md) | The onboard RAGE IIC's cold-boot sequence from the trayloading iMac G3 boot ROM's FCode: register access path, core registers, memory-type table, PLL writes, DLL and SGRAM setup, memory sizing, and what the FCode leaves to the Mac OS driver. Starting point for the Rage II+DVD bring-up in pcipoke.        |
+| [imac-rom-tools/](imac-rom-tools/)                     | `newworld_bootrom.py` (decompresses the NewWorld boot ROM's Open Firmware parts and pulls out the FCode images and PEF drivers) and `detok.py` (a small FCode detokenizer). The extracted ROM parts and listings are ATI/Apple code and are not in the repository.                                               |
+| [rage2dvd-hardware.md](rage2dvd-hardware.md)           | A real RAGE II+DVD in pcipoke: board and register facts, its BIOS init (emulated, then confirmed on the card), what the Mac OS driver and 3D extension do in a MAME imacg3 trace, and the macrun RAGE IIC streams replayed on the card (2,559 of 2,561 complete; one engine stall).                              |
+| [rageiidvd-results/](rageiidvd-results/)               | Logs of run 20261210-135737 of the macrun streams on the RAGE II+DVD: `results.jsonl` (per-surface CRC, pixel count and bounding box), `summary.json`, `failures.jsonl`. The crops and the 86Box data file are too large for the repository.                                                                     |
+| [rage2dvd-86box.md](rage2dvd-86box.md)                 | The card's macrun surfaces against 86Box's mach64 3D: the Mach64.Macrun test suite, results per group, the RAGE II's ordered dither (the Rage Pro's table and arithmetic) and its unsolved "error diffusion" mode, leads, and how to redo the analysis.                                                          |
+| [86box-patches/](86box-patches/)                       | Patches against 86Box master fc2e44d1c: `mach64-macrun-tests.patch` (the Mach64.Macrun suite) and `mach64-rage2-dither.patch` (the RAGE II uses the Rage Pro ordered-dither table). Independent; each names its base commit in its first lines.                                                                  |
+| [rage2dvd-86box-scripts/](rage2dvd-86box-scripts/)     | Analysis hooks for 86Box's 3D engine and the macrun suite (patches against 86Box fc2e44d1c, applied after the suite patch), and the dither and diffusion fitting scripts used in rage2dvd-86box.md.                                                                                                              |
 
 ## Source tags
 
@@ -63,6 +70,9 @@ From the Mac driver's behaviour (details and evidence in the two rage-mac notes 
   palette is RGB565 in VRAM, loaded by a scaler pass. The second texture is set via SECONDARY_TEX_OFF,
   TEX_SIZE_PITCH 27:16 and DP_PIX_WIDTH 7:4.
 - Vertices snap to quarter pixels with round-half-to-even on every chip.
+- **Dithering (RAGE II+DVD, measured):** with SCALE_DITHER (bit 1) the RAGE II uses the Rage Pro's 4×8
+  rank table and arithmetic. The Mac driver's usual mode (bit 1 clear) averages to plain truncation with
+  ±1 noise and isn't modelled yet; see `rage2dvd-86box.md`.
 - **Tiled textures (Pro)** use the Windows driver's swizzle, not the SDK demo's; the closed form is in
   `rage-pro-3d-registers.md`.
 
@@ -81,5 +91,6 @@ ATI's own files (the Mac extension, the Windows DLLs and installers, the SDK) st
   ATI's 3D Rage Pro SDK 4.1.
 - Register and field names cross-checked against NetBSD's copy of the DRM `mach64_drv.h` and Xorg's
   `xf86-video-mach64` (`atiregs.h`, `atimach64render.c`), where they could be fetched.
-- No real-hardware comparisons yet. A test harness for real cards is planned, and the results file lists the
-  first probes worth running.
+- Real hardware: a RAGE II+DVD PCI card in the pcipoke rig (2026-12-10); see `rage2dvd-hardware.md`. The
+  macrun streams have been replayed on it and the surfaces compared with 86Box's mach64 3D engine; see
+  `rage2dvd-86box.md`.

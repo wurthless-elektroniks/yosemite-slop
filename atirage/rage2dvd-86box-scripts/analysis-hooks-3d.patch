@@ -1,0 +1,44 @@
+analysis-hooks-3d.patch: analysis hooks in 86Box's mach64 3D engine (not for upstream; see ../rage2dvd-86box.md).
+Base: 86Box fc2e44d1c320b24c26abcdbcbb8eea8a5c2c0a71 (master, "Qt: Only offer the color scheme option on Linux from Qt 6.10 on [skip ci]")
+Apply after ../86box-patches/mach64-macrun-tests.patch; mach64-rage2-dither.patch may go on top.
+
+--- a/src/video/vid_ati_mach64_3d.c
++++ b/src/video/vid_ati_mach64_3d.c
+@@ -30,6 +30,9 @@
+ #include "vid_ati_mach64.h"
+ #include <86box/dma.h>
+ #include <86box/agpgart.h>
++void (*mach64_3d_span_hook)(int y, int first, int end, int lead_dir, uint32_t dst_cntl, uint32_t cntl);
++void (*mach64_3d_trap_hook)(void);
++void (*mach64_3d_dump_hook)(uint32_t addr, int x, int y, int64_t r, int64_t g, int64_t b, int64_t a, int textured, int alpha_fog, uint32_t cntl);
+ 
+ /* GUI registers, byte offsets in the register block. */
+ #define DST_BRES_LNTH  0x120 /* also LEAD_BRES_LNTH */
+@@ -2278,6 +2281,9 @@
+     uint32_t addr   = dst->base + (y * dst->pitch + row->first) * dst->bpp;
+     uint32_t z_addr = px->z_enabled ? (job->z_base + (y * job->z_pitch + row->first) * 2) : 0;
+ 
++    if (mach64_3d_span_hook)
++        mach64_3d_span_hook(y, row->first, row->end, lead_dir, mach64->dst_cntl, px->cntl);
++
+     if (px->textured) {
+         s    = mach64_3d_quad_at(row->s, row->sxi, p->sx2, n);
+         t    = mach64_3d_quad_at(row->t, row->txi, p->tx2, n);
+@@ -2313,6 +2319,8 @@
+                 mach64_3d_destination_compare_inhibits(mach64->clr_cmp_cntl, mach64->clr_cmp_clr, mach64->clr_cmp_mask,
+                                                        mach64_3d_vram_read(mach64, addr, dst->bpp), px->dst_compare_mask))
+                 draw = 0;
++            if (draw && mach64_3d_dump_hook)
++                mach64_3d_dump_hook(addr, x, y, r, g, b, a, px->textured, px->alpha_fog, px->cntl);
+             if (draw) {
+                 if (raw_source)
+                     mach64_3d_write_dst_raw(ctx, addr, dst->format, raw);
+@@ -2622,6 +2630,8 @@
+ 
+     if (!mach64_3d_dst_init(mach64, &job.dst))
+         return;
++    if (mach64_3d_trap_hook)
++        mach64_3d_trap_hook();
+     z_off_pitch = ctx->regs[Z_OFF_PITCH >> 2];
+     job.z_base  = (z_off_pitch & 0xfffff) << 3;
+     job.z_pitch = ((z_off_pitch >> 22) & 0x3ff) << 3;

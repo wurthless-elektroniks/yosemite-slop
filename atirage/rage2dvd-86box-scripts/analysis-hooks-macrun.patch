@@ -1,0 +1,171 @@
+analysis-hooks-macrun.patch: --dump and --events for the Mach64.Macrun suite (not for upstream; see ../rage2dvd-86box.md).
+Base: 86Box fc2e44d1c320b24c26abcdbcbb8eea8a5c2c0a71 (master, "Qt: Only offer the color scheme option on Linux from Qt 6.10 on [skip ci]")
+Apply after ../86box-patches/mach64-macrun-tests.patch; mach64-rage2-dither.patch may go on top.
+
+--- a/tests/video/vid_ati_mach64_macrun_test.c
++++ b/tests/video/vid_ati_mach64_macrun_test.c
+@@ -796,6 +796,117 @@
+     return 1;
+ }
+ 
++
++/* ---- dither dump (analysis only) ---- */
++extern void (*mach64_3d_dump_hook)(uint32_t addr, int x, int y, int64_t r, int64_t g, int64_t b, int64_t a, int textured, int alpha_fog, uint32_t cntl);
++typedef struct { int32_t r, g, b; int16_t x, y; uint32_t cntl; uint8_t valid, textured, fog; } pre_t;
++static pre_t *pre;
++static FILE *dump;
++static void
++hook(uint32_t addr, int x, int y, int64_t r, int64_t g, int64_t b, int64_t a, int textured, int alpha_fog, uint32_t cntl)
++{
++    pre_t *p = &pre[(addr & (VRAM_SIZE - 1)) >> 1];
++    p->r = (int32_t) r, p->g = (int32_t) g, p->b = (int32_t) b, p->x = x, p->y = y, p->cntl = cntl;
++    p->valid = 1, p->textured = textured, p->fog = alpha_fog;
++}
++static void
++dump_surface(const mach64_t *m, uint32_t ci, const surface_t *s)
++{
++    size_t   row = (size_t) s->pitch * s->bpp, len = row * HEIGHT;
++    uint8_t *card;
++    if (s->kind || s->bpp != 2)
++        return;
++    card = calloc(1, len);
++    if (s->x0 >= 0) {
++        size_t  w = (size_t) (s->x1 - s->x0 + 1) * s->bpp;
++        uLongf  rawlen = w * (s->y1 - s->y0 + 1);
++        uint8_t *raw = malloc(rawlen);
++        uncompress(raw, &rawlen, s->crop, s->crop_len);
++        for (int y = s->y0; y <= s->y1; y++)
++            memcpy(&card[y * row + s->x0 * s->bpp], &raw[(y - s->y0) * w], w);
++        free(raw);
++    }
++    for (int y = 0; y < HEIGHT; y++)
++        for (int x = 0; x < WIDTH; x++) {
++            uint32_t addr = s->offset + y * row + x * 2;
++            pre_t   *p    = &pre[(addr & (VRAM_SIZE - 1)) >> 1];
++            if (!p->valid || p->textured || p->fog)
++                continue;
++            struct { uint32_t ci, off; int16_t x, y, hx, hy; int32_t r, g, b; uint32_t cntl; uint16_t card, emu; uint8_t code, pad[3]; } rec;
++            rec.ci = ci, rec.off = s->offset, rec.x = x, rec.y = y, rec.hx = p->x, rec.hy = p->y;
++            rec.r = p->r, rec.g = p->g, rec.b = p->b, rec.cntl = p->cntl;
++            rec.card = card[y * row + x * 2] | (card[y * row + x * 2 + 1] << 8);
++            rec.emu = m->svga.vram[addr & m->vram_mask] | (m->svga.vram[(addr + 1) & m->vram_mask] << 8);
++            rec.code = s->code; rec.pad[0] = rec.pad[1] = rec.pad[2] = 0;
++            fwrite(&rec, sizeof(rec), 1, dump);
++        }
++    free(card);
++}
++
++/* ---- event dump: every 3D pixel write, in order ---- */
++extern void (*mach64_3d_span_hook)(int y, int first, int end, int lead_dir, uint32_t dst_cntl, uint32_t cntl);
++extern void (*mach64_3d_trap_hook)(void);
++typedef struct { uint32_t addr; int32_t r, g, b; int16_t x, y; uint32_t span; } ev_t;
++typedef struct { uint32_t trap; int16_t y, first, end, lead_dir; uint32_t dst_cntl, cntl; } span_t;
++static ev_t *evs; static size_t nev, cap_ev;
++static span_t *spans; static size_t nspan, cap_span;
++static uint32_t ntrap;
++static uint32_t *last;   /* VRAM pixel -> event index + 1 */
++static FILE *evdump;
++static void trap_hook(void) { ntrap++; }
++static void
++span_hook(int y, int first, int end, int lead_dir, uint32_t dst_cntl, uint32_t cntl)
++{
++    if (nspan == cap_span) spans = realloc(spans, (cap_span = cap_span * 2 + 1024) * sizeof(span_t));
++    spans[nspan++] = (span_t) { ntrap, y, first, end, lead_dir, dst_cntl, cntl };
++}
++static void
++ev_hook(uint32_t addr, int x, int y, int64_t r, int64_t g, int64_t b, int64_t a, int textured, int alpha_fog, uint32_t cntl)
++{
++    if (nev == cap_ev) evs = realloc(evs, (cap_ev = cap_ev * 2 + 65536) * sizeof(ev_t));
++    evs[nev] = (ev_t) { addr, (int32_t) r, (int32_t) g, (int32_t) b, x, y, (uint32_t) (nspan - 1) };
++    if (textured || alpha_fog)
++        evs[nev].span |= 0x80000000u;
++    last[(addr & (VRAM_SIZE - 1)) >> 1] = (uint32_t) ++nev;
++}
++static void
++ev_write(const mach64_t *m, uint32_t ci, const case_t *c)
++{
++    /* card pixel per VRAM address, from the colour surfaces */
++    uint16_t *card = calloc(VRAM_SIZE / 2, 2);
++    uint8_t  *have = calloc(VRAM_SIZE / 2, 1);
++    for (uint32_t k = 0; k < c->nsurf; k++) {
++        const surface_t *s = &c->surf[k];
++        size_t row = (size_t) s->pitch * s->bpp;
++        if (s->kind || s->bpp != 2) continue;
++        uint8_t *buf = calloc(1, row * HEIGHT);
++        if (s->x0 >= 0) {
++            size_t w = (size_t) (s->x1 - s->x0 + 1) * 2; uLongf rl = w * (s->y1 - s->y0 + 1); uint8_t *raw = malloc(rl);
++            uncompress(raw, &rl, s->crop, s->crop_len);
++            for (int y = s->y0; y <= s->y1; y++) memcpy(&buf[y * row + s->x0 * 2], &raw[(y - s->y0) * w], w);
++            free(raw);
++        }
++        for (size_t i = 0; i < row * HEIGHT; i += 2) {
++            uint32_t a = ((s->offset + i) & (VRAM_SIZE - 1)) >> 1;
++            card[a] = buf[i] | (buf[i + 1] << 8); have[a] = 1;
++        }
++        free(buf);
++    }
++    uint32_t hdr[3] = { ci, (uint32_t) nspan, (uint32_t) nev };
++    fwrite(hdr, 4, 3, evdump);
++    fwrite(spans, sizeof(span_t), nspan, evdump);
++    for (size_t i = 0; i < nev; i++) {
++        uint32_t a = (evs[i].addr & (VRAM_SIZE - 1)) >> 1;
++        struct { ev_t e; uint16_t card, emu; uint8_t final, pad[3]; } rec;
++        rec.e = evs[i];
++        rec.final = (last[a] == i + 1) && have[a];
++        rec.card = card[a];
++        rec.emu = m->svga.vram[evs[i].addr & m->vram_mask] | (m->svga.vram[(evs[i].addr + 1) & m->vram_mask] << 8);
++        rec.pad[0] = rec.pad[1] = rec.pad[2] = 0;
++        fwrite(&rec, sizeof(rec), 1, evdump);
++    }
++    free(card); free(have);
++}
+ /* ------------------------------------------------------------------ main */
+ 
+ #define MAX_GROUPS 64
+@@ -867,7 +978,17 @@
+             out_dir = argv[++a];
+         else if (!strcmp(argv[a], "--images"))
+             images = 1;
+-        else if (!strcmp(argv[a], "-v"))
++        else if (!strcmp(argv[a], "--dump") && (a + 1 < argc)) {
++            dump = fopen(argv[++a], "wb");
++            pre  = calloc(VRAM_SIZE / 2, sizeof(pre_t));
++            mach64_3d_dump_hook = hook;
++        } else if (!strcmp(argv[a], "--events") && (a + 1 < argc)) {
++            evdump = fopen(argv[++a], "wb");
++            last = calloc(VRAM_SIZE / 2, 4);
++            mach64_3d_dump_hook = ev_hook;
++            mach64_3d_span_hook = span_hook;
++            mach64_3d_trap_hook = trap_hook;
++        } else if (!strcmp(argv[a], "-v"))
+             verbose++;
+         else {
+             fprintf(stderr, "usage: %s [--data FILE] [--group G[,G...]] [--case TEXT] [--out DIR] [--images] [-v]\n", argv[0]);
+@@ -923,7 +1044,18 @@
+         }
+ 
+         mach64_t *m = card_create();
++        if (pre)
++            memset(pre, 0, (VRAM_SIZE / 2) * sizeof(pre_t));
++        if (evdump) {
++            memset(last, 0, (VRAM_SIZE / 2) * 4);
++            nev = nspan = 0; ntrap = 0;
++        }
+         replay(m, &c);
++        if (evdump)
++            ev_write(m, i, &c);
++        if (dump)
++            for (uint32_t s = 0; s < c.nsurf; s++)
++                dump_surface(m, i, &c.surf[s]);
+         for (uint32_t s = 0; s < c.nsurf; s++)
+             differs |= compare_surface(m, &c, &c.surf[s], t);
+         card_close(m);
+@@ -934,6 +1066,8 @@
+         case_free(&c);
+     }
+     fclose(f);
++    if (dump)
++        fclose(dump);
+     if (report)
+         fclose(report);
+ 

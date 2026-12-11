@@ -1,0 +1,199 @@
+{
+ "rig": {
+  "host": "10.77.0.2",
+  "boot_id": "38643501f32c40d3abaab379e22f692e",
+  "agent": 1,
+  "fake": false,
+  "devices": [
+   "00:00.0 8086:7124 rev 03 class 060000",
+   "00:01.0 8086:7125 rev 03 class 030000",
+   "00:1e.0 8086:2418 rev 02 class 060400",
+   "00:1f.0 8086:2410 rev 02 class 060100",
+   "00:1f.1 8086:2411 rev 02 class 010180",
+   "00:1f.2 8086:2412 rev 02 class 0c0300",
+   "01:04.0 1002:4755 rev 9a class 030000",
+   "01:07.0 10ec:8139 rev 10 class 020000",
+   "01:0a.0 13f6:0111 rev 10 class 040100"
+  ]
+ },
+ "seed": null,
+ "only": null,
+ "seconds": 3057.0,
+ "boot_hooks": [
+  "device-tests/_boot.py"
+ ],
+ "boot_runs": 1,
+ "stopped": null,
+ "recorded": false,
+ "results_logged": 22733,
+ "totals": {
+  "pass": 2559,
+  "fail": 0,
+  "error": 0,
+  "hang": 2,
+  "crash": 0,
+  "skip": 0
+ },
+ "tests": {
+  "rage2_engine_fill": {
+   "pass": 1,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_chroma": {
+   "pass": 40,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_combos": {
+   "pass": 376,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_fog": {
+   "pass": 70,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_fog2": {
+   "pass": 70,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_fog3": {
+   "pass": 92,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_fogorder": {
+   "pass": 42,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_geom": {
+   "pass": 68,
+   "fail": 0,
+   "error": 0,
+   "hang": 2,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_glblend": {
+   "pass": 121,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_init": {
+   "pass": 9,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_mipsweep": {
+   "pass": 131,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_multitex": {
+   "pass": 20,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_multitex2": {
+   "pass": 45,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_prims": {
+   "pass": 23,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_ptrprobe": {
+   "pass": 127,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_snap": {
+   "pass": 8,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_state2": {
+   "pass": 49,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_tags": {
+   "pass": 1213,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_tex": {
+   "pass": 42,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  },
+  "macrun_texcomp": {
+   "pass": 12,
+   "fail": 0,
+   "error": 0,
+   "hang": 0,
+   "crash": 0,
+   "skip": 0
+  }
+ }
+}
