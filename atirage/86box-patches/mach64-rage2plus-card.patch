@@ -1,0 +1,79 @@
+mach64-rage2plus-card.patch: what a real RAGE II+DVD (1002:4755 rev 9Ah) does differently from 86Box's 3D engine,
+found from the 2026-12-10 macrun replay (see ../rage2dvd-86box.md, "Leads followed"): 13-bit horizontal scissors
+in the 3D engine, no clamp of a negative scissor top, and 0 written to the alpha bit (1555) and alpha byte (8888).
+Limited to the 3D Rage II+ (not the IIC, not the Rage Pro). Mach64.Macrun: 126 identical (122 without it).
+Mach64.3D's expectations are NOT updated: with this patch it fails 9,894 checks (most from its 8888 surfaces
+expecting the interpolated alpha), against 357 without it at this base (the dither-table ones, which
+mach64-rage2-dither-tests.patch fixes). Kept for documenting the card; not meant for upstream as it stands.
+Base: 86Box 9dde9d77cfe0fae3550829cf2c5155097765db5e (master)
+Independent of mach64-macrun-tests.patch and mach64-rage2-dither-tests.patch: apply in any order.
+
+diff --git a/src/video/vid_ati_mach64_3d.c b/src/video/vid_ati_mach64_3d.c
+index 4997ed6..00044cb 100644
+--- a/src/video/vid_ati_mach64_3d.c
++++ b/src/video/vid_ati_mach64_3d.c
+@@ -586,6 +586,29 @@ mach64_3d_vram_write(mach64_t *mach64, uint32_t addr, uint32_t val, int bpp)
+     mach64_3d_vram_changed(mach64, addr, bpp);
+ }
+ 
++/*
++ * The 3D Rage II+ (1002:4755, not the IIC or the Rage Pro on this core). A real
++ * RAGE II+DVD (rev 9Ah), replaying the Mac OS 9 driver's register streams,
++ * differs from the rest of the family as the engine is modelled here in three
++ * ways, each checked against the card's surfaces:
++ *  - the 3D engine's horizontal scissors are 13 bits: an SC_RIGHT of 1FFFh is
++ *    -1 and clips every trapezoid (23,280 pixels, Z included, now match);
++ *  - a scissor top or a row above 0 is not cut to 0: the rows' addresses wrap
++ *    through video memory (a back buffer at Y 4CFDh, -13059, draws where the
++ *    card does, 13,611 pixels);
++ *  - the alpha bit of a 1555 pixel and the alpha byte of an 8888 one are
++ *    written as 0: of 140 million pixels both drew, the card has alpha set
++ *    where this writes 0 on 12, all on Z-like surfaces, where writing the
++ *    interpolated alpha set it on 31.9 million the card left clear.
++ * The IIC is left at 14-bit scissors: Midway TouchMaster II, which runs only
++ * on it, opens them with SC_LEFT_RIGHT 1FFF3FFFh.
++ */
++static int
++mach64_3d_rage2plus(const mach64_t *mach64)
++{
++    return (mach64->type == MACH64_GTB) && !mach64->rage2c && !mach64->ragepro;
++}
++
+ /* DP_DST_PIX_WIDTH is the frame buffer's pixel type, DP_SCALE_PIX_WIDTH
+    that of the texture or scaler source. */
+ static int
+@@ -1237,6 +1260,8 @@ mach64_3d_write_dst(mach64_3d_t *ctx, mach64_3d_dither_t *dither, uint32_t addr,
+         return;
+     }
+ 
++    if (((format == 3) || (format == 6)) && mach64_3d_rage2plus(mach64))
++        c.a = 0;
+     raw = mach64_3d_pack(ctx, dither, format, c, x, y);
+ 
+     /*
+@@ -2153,12 +2178,14 @@ typedef struct mach64_3d_dst_t {
+ static int
+ mach64_3d_dst_init(mach64_t *mach64, mach64_3d_dst_t *dst)
+ {
++    int sc_bits = mach64_3d_rage2plus(mach64) ? 13 : SC_X_BITS;
++
+     dst->format = mach64_3d_dst_format(mach64);
+     dst->bpp    = mach64_3d_bytes_per_pixel(dst->format);
+     dst->base   = (mach64->dst_off_pitch & 0xfffff) << 3;
+     dst->pitch  = ((mach64->dst_off_pitch >> 22) & 0x3ff) << 3;
+-    dst->left   = mach64_3d_sign_extend(mach64->sc_left_right, SC_X_BITS);
+-    dst->right  = mach64_3d_sign_extend(mach64->sc_left_right >> 16, SC_X_BITS);
++    dst->left   = mach64_3d_sign_extend(mach64->sc_left_right, sc_bits);
++    dst->right  = mach64_3d_sign_extend(mach64->sc_left_right >> 16, sc_bits);
+     dst->top    = mach64_3d_sign_extend(mach64->sc_top_bottom, 15);
+     dst->bottom = mach64_3d_sign_extend(mach64->sc_top_bottom >> 16, 15);
+     if (!dst->pitch)
+@@ -2166,7 +2193,7 @@ mach64_3d_dst_init(mach64_t *mach64, mach64_3d_dst_t *dst)
+ 
+     if (dst->left < 0)
+         dst->left = 0;
+-    if (dst->top < 0)
++    if ((dst->top < 0) && !mach64_3d_rage2plus(mach64))
+         dst->top = 0;
+     if (dst->right >= dst->pitch)
+         dst->right = dst->pitch - 1;

@@ -5,17 +5,19 @@ The macrun RAGE IIC streams that ran on the real RAGE II+DVD (pcipoke run 202612
 surfaces compared with what the card drew. Also: what the comparison taught about the RAGE II's
 dithering, and how to do this kind of analysis again.
 
-Tags: **[H]** the card (run 20261210-135737); **[86]** 86Box master at fc2e44d1c, its mach64 3D engine
-(`vid_ati_mach64_3d.c`) unchanged unless stated; **[A]** analysis of the card's pixels against 86Box's
+Tags: **[H]** the card (run 20261210-135737); **[86]** 86Box master at fc2e44d1c (9dde9d77c in "Leads
+followed"), its mach64 3D engine (`vid_ati_mach64_3d.c`) unchanged unless stated; **[A]** analysis of the card's pixels against 86Box's
 pre-dither colour for the same pixel (scripts below); **[?]** unconfirmed.
 
 ## The comparison
 
-All 86Box patches here are against 86Box master **fc2e44d1c320b24c26abcdbcbb8eea8a5c2c0a71** ("Qt: Only
-offer the color scheme option on Linux from Qt 6.10 on [skip ci]"); each patch file names its base in
-its first lines. They are in [86box-patches/](86box-patches/) (the suite and the dither change,
-independent of each other) and [rage2dvd-86box-scripts/](rage2dvd-86box-scripts/) (analysis hooks,
-applied after the suite patch).
+The first 86Box patches here are against 86Box master **fc2e44d1c320b24c26abcdbcbb8eea8a5c2c0a71** ("Qt:
+Only offer the color scheme option on Linux from Qt 6.10 on [skip ci]"), the later ones against
+**9dde9d77cfe0fae3550829cf2c5155097765db5e** (see "Leads followed"); each patch file names its base in
+its first lines. They are in [86box-patches/](86box-patches/) (the suite, the dither change and its
+tests, the card's differences; independent of each other) and
+[rage2dvd-86box-scripts/](rage2dvd-86box-scripts/) (analysis hooks, applied after the suite patch).
+`mach64-macrun-tests.patch` applies to both bases.
 
 - **Suite:** `Mach64.Macrun` (`tests/video/vid_ati_mach64_macrun_test.c`), a test of 86Box's own
   `tests/video` suite, in [86box-patches/mach64-macrun-tests.patch](86box-patches/mach64-macrun-tests.patch)
@@ -71,13 +73,14 @@ applied after the suite patch).
   differences: 86Box's trapezoid walker, edge pre-step and vertex snap give the card's pixels.
 - **Most of the rest is dithering.** Almost every case dithers. Of the 24 cases that don't, 20 are
   identical. With dithering, nearly every difference is one level.
-- Leads not yet followed:
-  - `init/ctx_bpp32_f0`: at 32 bpp the card draws 13,611 pixels and 86Box nothing.
-  - `tags/int107=0`: 86Box draws 23,280 pixels the card leaves empty.
-  - `multitex2`: large coverage differences both ways.
+- Leads (see "Leads followed" below for the first three):
+  - `init/ctx_bpp32_f0`: at 32 bpp the card draws 13,611 pixels and 86Box nothing. Followed: the
+    scissor top isn't clamped to 0, and the alpha byte is written as 0.
+  - `tags/int107=0`: 86Box draws 23,280 pixels the card leaves empty. Followed: 13-bit scissors.
   - 1555 alpha bit: in `init` and `prims/render_rects`, 86Box writes 0xFC00 where the card writes 0x7800
-    (86Box sets bit 15 and the top red bit).
-  - 445 Z surfaces differ in value, none in coverage.
+    (86Box sets bit 15 and the top red bit). Followed: the alpha bit is written as 0.
+  - Open: `multitex2`, large coverage differences both ways.
+  - Open: 445 Z surfaces differ in value, none in coverage.
 
 With the dither change (`86box-patches/mach64-rage2-dither.patch`): 122 identical. Only the groups
 marked * change; the rest are as above.
@@ -109,6 +112,91 @@ marked * change; the rest are as above.
 - `mipsweep/int1040=2`, textured, still differs: 3,302 pixels off by one level and 15,283 by more
   across its three surfaces (25,898 and 18,669 before).
 - Stored with the run in pcipoke, as for the table above (`86box-dither/`).
+
+## Leads followed (2026-12-11) [H] [86]
+
+86Box master 9dde9d77c has the code half of `mach64-rage2-dither.patch` (its commit 78b354f63, "Use
+the Rage Pro dither table on the Rage II family") but not the test half: at 9dde9d77c 86Box's own
+`Mach64.3D` fails 357 checks (356 "lit component within quantization bounds" and the Bayer stand-in
+check) and `Mach64.Dither` fails. [86box-patches/mach64-rage2-dither-tests.patch](86box-patches/mach64-rage2-dither-tests.patch)
+is that test and comment half on top of 9dde9d77c; with it every mode passes. `Mach64.Macrun` at
+9dde9d77c gives the dither-change table above exactly (122 identical).
+
+86Box upstream doesn't take Mac-specific changes, so what rests only on the Mac driver's streams is
+recorded here and in [rage2dvd-hardware.md](rage2dvd-hardware.md), and as code in
+[86box-patches/mach64-rage2plus-card.patch](86box-patches/mach64-rage2plus-card.patch).
+
+Three of the leads are the card's. Each was checked by changing 86Box and rerunning the whole suite
+against the card's surfaces (no rig time):
+
+- **The 3D engine's horizontal scissors are 13 bits** (`tags/int107=0`). RAVE's GL_ScissorXMax = 0
+  makes the driver write SC_LEFT_RIGHT = 0x1FFF0000. 86Box reads the GT-B's horizontal scissors as 14
+  bits, so SC_RIGHT 0x1FFF is 8,191 and the scissor is open; the card reads it as 13 bits, −1, and
+  clips everything. With 13 bits the case is identical, Z included.
+- **A negative scissor top isn't clamped to 0** (`init/ctx_bpp32_f0`). The driver addresses its 32 bpp
+  back buffer by Y: DST_Y_X Y 0x4CFD, SC_TOP_BOTTOM 0x4EAA4CCB, all with bit 14 set, so negative as
+  15-bit signed (−13,059 and so on). 86Box cuts the scissor top to 0 and draws nothing. The card draws:
+  the rows' addresses wrap through VRAM, and with this pitch Y and Y + 32,768 land on the same bytes.
+  Taking Y unsigned or 16 bits wide instead fixes this case but breaks `geom` and `snap` (668,608
+  card-only pixels), whose negative Y (0x7Fxx) the card treats as negative: Y stays 15-bit signed.
+- **3D writes 0 to the alpha bit (1555) and the alpha byte (8888)** (the 0xFC00/0x7800 lead). In
+  `ctx_bpp32_f0` the coverage then matches and every pixel differs only in its alpha byte (card 0x00,
+  86Box 0xBB, the interpolated alpha). Of the 140 million pixels both drew in 1555 and 8888 surfaces,
+  writing 0 leaves 12 where the card has alpha set and 86Box doesn't (all Z-like values on one surface
+  of the `mipsweep/int1066` cases, not this rule); writing the interpolated alpha, 86Box had it set on
+  31.9 million the card left clear. The alpha bit was most of the ±1 differences (92.0 million pixels
+  down to 80.9 million). [?] No 4444 destination in the data.
+
+Caveats:
+
+- What the documents say: the VT/3D RAGE guide (RRG-G02700, 4-82..4-87) gives SC_LEFT/SC_RIGHT as
+  signed 13-bit and SC_TOP/SC_BOTTOM as signed 15-bit; the RAGE PRO and Derivatives Programmer's Guide
+  (PRG-215R3, which covers the RAGE II, II+, IIC and PRO) gives the device space as −4096..+4095 in X
+  and −16384..+16383 in Y (1.4.2, 6.4.2), i.e. the same widths; only the later RAGE LT PRO guide
+  (RRG-G03300 5-40) has 14 bits across. The card agrees with the first two.
+- [?] Nothing documents 14 bits on the IIC. 86Box made the 3D engine's and the scaler's horizontal
+  scissors 14 bits (commit 91f0dda29) because Midway TouchMaster II, which runs only on the IIC, writes
+  SC_LEFT_RIGHT 0x1FFF3FFF and draws everything through the front-end scaler: at 13 bits that is −1 to
+  −1 and nothing would show. That is an inference from software that worked on real hardware, made in
+  the emulator, and it fits a scaler that ignores the scissors as well as one with 14-bit scissors. The
+  streams here are the IIC's replayed on a II+DVD; the patch keeps 14 bits on the IIC until that's
+  measured.
+- [?] Only 3D trapezoids are measured. 86Box gives the GT-B's 2D engine 14-bit scissors (after the RAGE
+  LT PRO guide); the II+DVD's 2D width is unmeasured.
+- The suite counts a 0 pixel as not drawn, so a black pixel now written as 0x0000 rather than 0x8000
+  moves between "colour" and "coverage": the small coverage changes in `fog3`, `glblend`, `multitex`,
+  `multitex2` and `tex` below are that, not new coverage differences.
+
+With `mach64-rage2plus-card.patch` (86Box 9dde9d77c, the 3D Rage II+ only, not the IIC or the Rage Pro):
+126 identical. `init/ctx_bpp32_f0`, `ctx_bpp32_f4`, `ctx_bpp16_f16` and `tags/int107=0` become
+identical. Groups marked * change against the dither-change table above.
+
+| Group       | Cases | Same | Differ | Coverage card only / 86Box only | Colour ±1  | Colour >1 |
+|-------------|-------|------|--------|---------------------------------|------------|-----------|
+| chroma      |    40 |    0 |     40 |      68 / 0                     |  1,116,733 |    44,034 |
+| combos *    |   376 |   12 |    364 |       0 / 0                     | 11,809,216 |     1,956 |
+| fog *       |    70 |    0 |     70 |     160 / 10                    |  1,782,490 |    11,990 |
+| fog2 *      |    70 |    0 |     70 |     160 / 10                    |  1,782,490 |    11,990 |
+| fog3 *      |    92 |    0 |     92 |     204 / 10                    |  2,329,076 |    15,647 |
+| fogorder *  |    42 |    0 |     42 |      84 / 0                     |  1,210,314 |     4,158 |
+| geom *      |    70 |    0 |     68 |       0 / 0                     | 12,747,760 |   143,558 |
+| glblend *   |   121 |   36 |     85 |   1,416 / 1,522                 |  1,981,346 |   346,162 |
+| init *      |     9 |    4 |      5 |       0 / 0                     |    147,114 |        27 |
+| mipsweep *  |   131 |    2 |    129 |     536 / 1,534                 |  3,180,827 | 2,009,582 |
+| multitex *  |    20 |    0 |     20 |     174 / 120                   |    331,905 |    88,561 |
+| multitex2 * |    45 |    0 |     45 |  64,730 / 61,114                |    587,091 |   258,403 |
+| prims *     |    23 |    3 |     20 |     282 / 198                   |    139,662 |       596 |
+| ptrprobe    |   127 |    0 |    127 |   5,040 / 4,284                 |    996,010 |    14,844 |
+| snap        |     8 |    0 |      8 |       0 / 0                     |  1,533,720 |       160 |
+| state2      |    49 |   19 |     30 |      32 / 0                     |    918,760 |     1,668 |
+| tags *      | 1,213 |   44 |  1,169 |   1,426 / 1,228                 | 37,541,050 |    29,444 |
+| tex *       |    42 |    6 |     36 |     452 / 724                   |    458,817 |   511,204 |
+| texcomp     |    12 |    0 |     12 |   3,800 / 0                     |    265,250 |   155,160 |
+| total       | 2,560 |  126 |  2,432 |  78,564 / 70,754                | 80,859,631 | 3,649,144 |
+
+- `Mach64.3D`'s expectations aren't updated for the patch: with it, 9,894 checks fail (most from its
+  8888 test surfaces expecting the interpolated alpha). It documents the card; it isn't for upstream as
+  it stands.
 
 ## Dithering [A]
 

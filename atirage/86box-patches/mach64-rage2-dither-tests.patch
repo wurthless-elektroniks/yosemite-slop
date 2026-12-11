@@ -1,0 +1,143 @@
+mach64-rage2-dither-tests.patch: follow-up to 86Box commit 78b354f63 ("Use the Rage Pro dither table on the Rage II family"), which
+switched the 3D Rage II+ to the Rage Pro dither table without updating Mach64.3D: at that commit mach64_3d_tests fails 357 checks
+(356 "lit component within quantization bounds", 1 Bayer stand-in check) and --dither fails. This is the test and comment part of
+mach64-rage2-dither.patch rebased onto it; with it all checks pass. See ../rage2dvd-86box.md.
+Base: 86Box 9dde9d77cfe0fae3550829cf2c5155097765db5e (master, "Merge pull request #9701 from Cacodemon345/fix/bx4-stale-dram-rows")
+
+diff --git a/src/video/vid_ati_mach64_3d.c b/src/video/vid_ati_mach64_3d.c
+index 4997ed6..7a6c0e9 100644
+--- a/src/video/vid_ati_mach64_3d.c
++++ b/src/video/vid_ati_mach64_3d.c
+@@ -967,8 +967,14 @@ mach64_3d_unpack(mach64_3d_t *ctx, int format, uint32_t raw, int source)
+  *
+  * Two tables exist for SCALE_DITHER, one function each. The ordered
+  * (4x4 Bayer) table is the stand-in used for every chip and format that has no
+- * measurement. The Rage Pro 555 and 565 tables are used only on a Rage Pro
+- * writing a 16 bpp surface, the cases measured on a real card.
++ * measurement. The Rage Pro 555 and 565 tables are used on a Rage Pro or a
++ * 3D Rage II+ writing a 16 bpp surface: a real RAGE II+DVD (1002:4755 rev
++ * 9Ah) drawing Gouraud triangles into a 555 surface with SCALE_DITHER
++ * matches the Rage Pro 555 table, the green correction included, on 99.3%
++ * of the pixels (red 99.30%, green 99.19%, blue 99.28% of about 16,000
++ * each; the rest are within a level, where the interpolated color is a
++ * fraction away from the card's). Its 565 surfaces were not measured: they
++ * follow the Rage Pro's on the strength of the 555 match.
+  */
+ static const uint8_t mach64_3d_bayer4[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+ 
+@@ -1033,8 +1039,9 @@ mach64_3d_quantize_bayer(int v, int bits, int x, int y)
+ }
+ 
+ /*
+- * The Rage Pro 555 table. It is 4 pixels wide and 8 rows tall, indexed
+- * by the absolute screen X and Y, and holds a rank 0..15 per pixel. A real
++ * The Rage Pro 555 table, which the 3D Rage II+ shares. It is 4 pixels wide
++ * and 8 rows tall, indexed by the absolute screen X and Y, and holds a rank
++ * 0..15 per pixel. A real
+  * Rage Pro (ATI driver 5.30, 3DCIF 4.11.1.2692, 555 surface) reduces an
+  * 8-bit component v to min(31, (M(v) + rank) >> 4): M is v scaled to the
+  * output range in 4 fractional bits, and the rank is added in the last of
+diff --git a/tests/video/vid_ati_mach64_3d_test.c b/tests/video/vid_ati_mach64_3d_test.c
+index 4c8b834..375d209 100644
+--- a/tests/video/vid_ati_mach64_3d_test.c
++++ b/tests/video/vid_ati_mach64_3d_test.c
+@@ -2073,18 +2073,24 @@ ragepro_dither_tests(void)
+  * Outside what was measured, SCALE_DITHER keeps the earlier 4x4 Bayer stand-in:
+  * a chip that is not a Rage Pro, and a Rage Pro writing a surface other than
+  * 555 or 565 (both have been measured). The cases here are the chip that is
+- * not a Rage Pro. The expectation is that stand-in's formula, written out
+- * independently of the engine: add (bayer * (2^drop - 1) + 7) / 15, drop the
+- * low bits.
++ * neither a Rage Pro nor a 3D Rage II+ (whose 555 table was measured too and
++ * is the Rage Pro's): the original 3D Rage. The expectation is that stand-in's
++ * formula, written out independently of the engine: add
++ * (bayer * (2^drop - 1) + 7) / 15, drop the low bits.
+  */
+ static void
+ dither_bayer_tests_one(const char *what, int ragepro, unsigned pix_width)
+ {
+     static const uint8_t bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+-    mach64_t             *m        = card_create();
++    int                   saved_type = card_type;
++    mach64_t             *m;
+     int                   bad      = 0;
+     int                   same_as_rage_pro = 0;
+ 
++    card_type = MACH64_GT;
++    m         = card_create();
++    card_type = saved_type;
++
+     m->ragepro = ragepro;
+     dither_surface(m, 1);
+     m->dp_pix_width = pix_width;
+@@ -2121,10 +2127,45 @@ dither_bayer_tests_one(const char *what, int ragepro, unsigned pix_width)
+     card_close(m);
+ }
+ 
++/*
++ * The 3D Rage II+ at 555: the Rage Pro's table and scaling, as a real
++ * RAGE II+DVD draws them (see mach64_3d_quantize). The same flat patches as
++ * above, against the Rage Pro expectation.
++ */
++static void
++dither_rage2_tests(void)
++{
++    int       saved_type = card_type;
++    mach64_t *m;
++    int       bad = 0;
++
++    card_type = MACH64_GTB;
++    m         = card_create();
++    card_type = saved_type;
++    dither_surface(m, 1);
++    for (int i = 0; i < 256; i++) {
++        double x0 = 64 + 16 * (i % 32);
++        double y0 = 32 + 16 * (i / 32);
++
++        dither_rect(m, x0, y0, x0 + 16, y0 + 16, i, i, i, i);
++    }
++    for (int i = 0; i < 256; i++)
++        for (int yy = 0; yy < 16; yy++)
++            for (int xx = 0; xx < 16; xx++) {
++                int x = 64 + 16 * (i % 32) + xx;
++                int y = 32 + 16 * (i / 32) + yy;
++
++                bad += (dither_pixel(m, x, y) != dither_expected(i, x, y));
++            }
++    expect_int("flat patches on a 3D Rage II+ differing from the Rage Pro 555 table", bad, 0);
++    card_close(m);
++}
++
+ static void
+ dither_bayer_tests(void)
+ {
+-    dither_bayer_tests_one("flat patches on a chip that is not a Rage Pro, differing from the Bayer stand-in", 0, 3);
++    dither_bayer_tests_one("flat patches on a 3D Rage differing from the Bayer stand-in", 0, 3);
++    dither_rage2_tests();
+ }
+ 
+ /*
+@@ -4229,9 +4270,20 @@ pixie_profile_case(mach64_t *m, int textured, int dx, int dy, int slope, int cli
+                 case_expect("opaque RGB555 alpha", pixel >> 15, 1);
+                 for (int channel = 0; channel < 3; channel++) {
+                     int quantized = (pixel >> (10 - 5 * channel)) & 31;
+-                    /* Not a Rage Pro 555 surface: the Bayer stand-in table,
+-                     * whose codes lie within one of the 5-bit truncation. */
+-                    int lower     = channels[channel] >> 3;
++                    int c         = channels[channel] < 0 ? 0 : channels[channel] > 255 ? 255 : channels[channel];
++                    int lower     = c >> 3;
++
++                    /* The 3D Rage: the Bayer stand-in table, whose codes lie
++                     * within one of the 5-bit truncation. The 3D Rage II+: the
++                     * Rage Pro 555 table, a rank 0..15 added to the component
++                     * scaled to 0..31 in 4 fraction bits. */
++                    if (m->type == MACH64_GTB) {
++                        int scaled = 2 * c - (c >> 4) + (c >> 7);
++
++                        if (channel == 1)
++                            scaled -= (c >> 3) & ~(c >> 6) & 1;
++                        lower = scaled >> 4;
++                    }
+                     case_expect("lit component within quantization bounds",
+                                 quantized >= lower && quantized <= lower + 1, 1);
+                 }

@@ -117,11 +117,25 @@ registers, applies the driver's inherited state, replays, waits idle and reads b
 - Engine addresses past the end of VRAM wrap.
 - The engine can stall on the trapezoid above; an emulator can't, so a replay there will differ from the
   card for those two cases.
+- From the replay against 86Box (see [rage2dvd-86box.md](rage2dvd-86box.md), "Leads followed"), each
+  confirmed on the card's surfaces: the 3D engine's horizontal scissors are 13 bits signed (SC_RIGHT
+  0x1FFF clips everything); Y (DST_Y_X, SC_TOP_BOTTOM) is 15 bits signed and rows above 0 still draw,
+  their addresses wrapping through VRAM; 3D writes 0 to the alpha bit of 1555 pixels and the alpha
+  byte of 8888 ones. [?] The scissor width may differ on the RAGE IIC.
 - MAME's atirage has no 3D; the replay has been compared with 86Box instead, see [rage2dvd-86box.md](rage2dvd-86box.md).
 
 ## Open
 
 - What triggers the stall: a probe varying LEAD_ERR (0 / −1), TRAIL_INC (0 / not), TRAIL_ERR's sign and
-  whether the edges meet on the last row.
+  whether the edges meet on the last row. Both DECs are negative, so it isn't a walker that can't
+  finish. The lead's error is exactly 0 on every row (an exact 45° edge), so the zero-error tie decides
+  every row: with DST_BRES_SIGN set (DST_CNTL 0x8822) as 86Box resolves it, the lead steps once a row
+  and reaches the trail only after the last row; resolved the other way it steps twice and crosses the
+  trail near row 100, crossed edges being a case 86Box skips outright. Add to the probe: the same
+  trapezoid cut to 100 rows, DST_BRES_SIGN clear, and a 44° lead (error never 0).
+- The scissor width of the 2D engine on the II+DVD (86Box: 14 bits on the GT-B, after the RAGE LT PRO
+  guide), and whether the front-end scaler is scissored at all: fills with SC_RIGHT at 0x0FFF, 0x1000,
+  0x1FFF, 0x2000 and 0x3FFF, through the 2D engine, a 3D trapezoid and the scaler. The same on a RAGE
+  IIC would settle 86Box's TouchMaster II inference (see rage2dvd-86box.md).
 - ~~Compare run 20261210-135737 with 86Box's mach64 3D on the same streams.~~ Done: [rage2dvd-86box.md](rage2dvd-86box.md).
 - cifrun (Windows ATI3DCIF, which accepts 0x4755) only if the results point at a IIC vs II+DVD difference.
