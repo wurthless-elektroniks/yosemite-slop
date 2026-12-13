@@ -6,6 +6,12 @@ Most of what's here comes from 86Box's Rage 128 3D code **[8]**, which was
 checked against real games. The rest comes from the drivers' output **[D]**,
 and from comparing Mac OS 9 RAVE rendering against a real card **[H]**.
 
+ATI's software development guide **[S]** names most 3D state fields and their
+values, but gives almost no bit positions. Where it adds something, it's
+tagged here; where it disagrees, the conflict is in
+[open-questions.md](open-questions.md). None of the 3D pipeline has been
+probed on the card yet.
+
 Primitives reach the engine only through the CCE (3D_RNDR_GEN_PRIM and
 3D_RNDR_GEN_INDX_PRIM). The state they use is in registers, written with
 Type 0 packets beforehand.
@@ -88,7 +94,7 @@ The order the RAVE engine emits a full context in:
 | 7:0 | REF_ALPHA (alpha test reference) | [M] |
 | 9:8 | SCALE_3D_FN: 0 none, 1 scaling, 2 texture/shading | [M] |
 | 10 | SCALE_PIX_REP: replicate instead of filter, for the scaler | [M] |
-| 13:12 | ALPHA_COMB_FCN. The emulation treats bit 13 as "subtract" (src − dst); other values add | [M] / [A] |
+| 13:12 | ALPHA_COMB_FCN: 0 add and clamp, 1 add without clamping (wraps), 2 src − dst and clamp, 3 src − dst without clamping **[S]**. The emulation treats bit 13 as "subtract" (src − dst) and always clamps | [M] / [S] / [A] |
 | 14 | FOG_TABLE_EN (table fog, not emulated) | [M] |
 | 19:16 | ALPHA_BLND_SRC | [M] |
 | 23:20 | ALPHA_BLND_DST | [M] |
@@ -115,6 +121,10 @@ The order the RAVE engine emits a full context in:
 
 A destination factor of 11 behaves as 12.
 
+The guide **[S]** uses the same codes. It marks 2 and 3 (source colour) as
+not applicable to the source factor, 8–10 as not applicable to the
+destination factor, and 11–15 as reserved for the destination.
+
 Blending only happens when TEX_CNTL_C bit 9 (ALPHA_ENABLE) is set. ONE/ZERO is
 just a plain write. Unreal under RAVE draws most of its world with blending
 enabled and ONE/ZERO **[D]**.
@@ -123,7 +133,9 @@ enabled and ONE/ZERO **[D]**.
 
 ALPHA_TEST_OP and the Z function use the same 3-bit encoding: 0 never,
 1 less, 2 less-or-equal, 3 equal, 4 greater-or-equal, 5 greater, 6 not equal,
-7 always **[8]/[A]**.
+7 always **[8]/[A]**. The guide's 3D chapter gives this table for the alpha,
+Z and stencil tests **[S]**. Its packet appendix lists a different order for
+the alpha test (see open questions).
 
 The alpha test compares fragment α (0–255) against REF_ALPHA.
 
@@ -148,6 +160,7 @@ It tests the nearest texel of texture unit 0, as ARGB8888 **[A]**.
 | 4 | TEXMAP_ENABLE (primary texture) |
 | 5 | SEC_TEXMAP_ENABLE |
 | 7 | FOG_ENABLE |
+| 8 | DITHER_ENABLE **[S]** |
 | 9 | ALPHA_ENABLE (blending) |
 | 10 | ALPHA_TEST_ENABLE |
 | 11 | SPEC_LIGHT_ENABLE |
@@ -162,6 +175,21 @@ blending and the alpha test both off. Unreal's masked textures set it too
 
 `SCALE_3D_CNTL` 0x1A00 bit 30, TEX_MAP_ALPHA_IN_TEXTURE: when clear, texture
 alpha reads as 0xFF *after* the chroma key test **[8]**.
+
+The guide **[S]** also names two fields in TEX_CNTL_C without positions:
+TEX_LIGHT_FN and ALPHA_LIGHT_FN. After the texture combiners, these combine
+the result with the interpolated colour or alpha ("texture lighting"), using
+the combiner function codes. The emulation has no such stage.
+
+### Dithering **[S]**
+
+Not emulated. The guide's description:
+
+- TEX_CNTL_C DITHER_ENABLE turns it on.
+- SCALE_3D_CNTL SCALE_DITHER picks the method: 0 error diffusion, 1 a table.
+- With error diffusion, SCALE_3D_CNTL DITHER_INIT = 1 resets the error at the
+  start of each line; 0 carries the error register over.
+- With the table, DITHER_INIT turns dithering off while alpha blending.
 
 ## Vertices
 
@@ -186,7 +214,8 @@ except the packed ARGB forms.
 | 9 | RHW2 | 1 |
 
 The bit sizes are confirmed by the dword counts in Mac OS 9's vertex data
-**[D]**. Mac OS 9 uses:
+**[D]**. The guide gives the same bits and field order **[S]** (it describes
+RHW as 1/Z; the drivers send 1/W). Mac OS 9 uses:
 
 - untextured: 0x6, 0x26, 0x36;
 - textured: 0x85, 0x87, 0x95, 0x97, 0xA5, 0xB5, …;
@@ -202,9 +231,11 @@ Missing fields default to colour white, specular black and fog factor 1.0
 
 | Bits | Field |
 |------|-------|
-| 3:0 | Primitive: 1 points, 2 lines, 3 line strip, 4 triangle list, 5 triangle fan, 6 triangle strip, 7 "type 2" triangles (treated as a list) |
-| 5:4 | Walk: 1 indexed from the vertex buffer, 2 sequential from the vertex buffer, 3 inline in the packet |
-| 31:16 | Number of vertices |
+| 3:0 | Primitive: 1 points, 2 lines, 3 line strip, 4 triangle list, 5 triangle fan, 6 triangle strip, 7 "type 2" triangles (treated as a list; vertex walker only **[S]**) |
+| 5:4 | Walk: 1 indexed from the vertex buffer, 2 sequential from the vertex buffer, 3 inline in the packet **[S]** |
+| 31:16 | Number of vertices **[S]** |
+
+The guide calls walk 1 PRIM_WALK_IND and walk 2 PRIM_WALK_LIST **[S]**.
 
 - **3D_RNDR_GEN_PRIM (0x25):** walk 3. Vertices follow VC_CNTL in the packet.
 - **3D_RNDR_GEN_INDX_PRIM (0x23):** the vertex buffer address comes first.
@@ -227,7 +258,11 @@ Missing fields default to colour white, specular black and fog factor 1.0
 | 14 | Flat shading takes the third vertex (else the first) |
 | 18 | Draw every face solid |
 
-Face functions: 0 cull, 1 points, 2 lines, 3 solid.
+Face functions: 0 cull, 1 points, 2 lines, 3 solid. The guide **[S]** gives the
+same, with 3 as "reverse area and draw solid", and confirms the front-face
+bit (0 clockwise, 1 counter-clockwise), the COLOR_FCN values (0 solid, 1 flat,
+2 Gouraud) and the flat-shading vertex (0 first, the D3D convention; 1 third,
+the OpenGL one).
 
 ### SETUP_CNTL 0x1BC4 **[8]**
 
@@ -235,6 +270,9 @@ Face functions: 0 cull, 1 points, 2 lines, 3 solid.
 |------|-------|
 | 5:3 | COLOR_FCN. 1–3 select flat shading from vertex 0, 1 or 2 |
 | 9 | TEXTURE_ST_DIRECT: the driver has already multiplied S and T by RHW; the setup engine shouldn't |
+
+To use 3D at all, the guide **[S]** sets MISC_3D_STATE_CNTL_REG SCALE_3D_FN to
+2 first, as the manual's write protection requires.
 
 **Shading:**
 
@@ -307,8 +345,15 @@ MIN_BLEND values:
 MAG_BLEND: odd values are linear. The secondary unit also treats 2 as linear.
 Unreal under Mac OS 9 writes 5 **[8]/[D]**.
 
+The guide **[S]** agrees on MIN_BLEND 0–3 and 5 and on MAG_BLEND (even
+nearest, odd bilinear), but calls MIN_BLEND 4 "1×1 filtering" (see open
+questions). Values 2–5 need mipmapping on. Textures are powers of two up to
+1024 on a side, and may be rectangular.
+
 Wrap modes: 0 wrap, 1 mirror, 2 clamp, 3 border colour (from
-*_TEXTURE_BORDER_COLOR_C).
+*_TEXTURE_BORDER_COLOR_C) **[S]**. The border colour is RGBA8888 for RGB
+textures and AYUV for YUV ones. The guide also names PRIM_TEX_WRAP_S and
+_T fields that turn on cylindrical wrapping, without positions **[S]**.
 
 ### TEX_SIZE_PITCH_C 0x1CB8 **[8]**
 
@@ -345,7 +390,7 @@ level **[A]** (standard). There is no LOD bias.
 
 | Value | Format | Bits |
 |-------|--------|------|
-| 0 | VQ / S3TC compressed (not emulated) | — |
+| 0 | VQ / S3TC compressed (not emulated; the guide says 2 bpp VQ, "not supported in the initial part" **[S]**) | — |
 | 1 | CI4 (nibble order **[A]**: low nibble is the even texel) | 4 |
 | 2 | CI8 | 8 |
 | 3 | ARGB 1555 | 16 |
@@ -355,9 +400,9 @@ level **[A]** (standard). There is no LOD bias.
 | 7 | RGB 332 | 8 |
 | 8 | Y8 | 8 |
 | 9 | RGB8 / grey | 8 |
-| 10 | Indexed, 16-bit texels **[A]** | 16 |
+| 10 | Indexed, 16-bit texels **[A]**. The guide's scaler formats call it alpha and index, 8:8 **[S]** | 16 |
 | 11 / 12 | VYUY / YVYU 4:2:2 (the emulation uses luma only) | 16 |
-| 13 | **AI88**: alpha in the high byte, intensity in the low byte. Undocumented; 86Box found it in Serious Sam **[8]** | 16 |
+| 13 | **AI88**: alpha in the high byte, intensity in the low byte. 86Box found it in Serious Sam **[8]**. The guide's scaler formats list it as alpha and grey, 8:8 **[S]**, though its texture table leaves 13 out | 16 |
 | 14 | AYUV 4444 (treated as ARGB8888) | 32 |
 | 15 | ARGB 4444 | 16 |
 
@@ -394,6 +439,19 @@ PRIM_TEXTURE_COMBINE_CNTL_C (0x1CB4) and SEC_TEX_COMBINE_CNTL_C (0x1D04):
 
 The "input" to the primary unit is the interpolated vertex colour. For the
 secondary unit it's the primary unit's output.
+
+The guide **[S]** lists the same function codes. It documents only some
+factor codes, treats the secondary unit's interpolated and previous inputs as
+separate choices, and gives function 13 differently (see open questions):
+
+- COLOR_FACTOR: 4–7 only (texture colour or alpha, and their inverses); the
+  rest are reserved;
+- INPUT_FACTOR: 2 constant colour, 3 constant α, 4 interpolated colour,
+  5 interpolated α, and in the secondary unit also 8 previous colour and
+  9 previous α;
+- INPUT_FACTOR_ALPHA: 1 constant α, 2 interpolated α, and in the secondary
+  unit 4 previous α;
+- ALPHA_FACTOR: 6 texture α, 7 1 − texture α.
 
 COLOR_FACTOR (*f*):
 
@@ -453,7 +511,8 @@ second.
 6. Specular add (if SPEC_LIGHT_ENABLE)
 7. **Vertex fog**: `colour = colour·f + FOG_COLOR·(1 − f)`, where *f* is the
    interpolated SPEC_F and 1.0 means no fog. Mac OS 9 computes the factor on
-   the CPU for every fog mode **[D]**
+   the CPU for every fog mode **[D]**. The guide gives the same formula
+   **[S]**
 8. Alpha test
 9. Stencil test and update
 10. Blend
@@ -463,6 +522,13 @@ second.
 
 The destination is DST_PITCH_OFFSET_C (same packing as DST_PITCH_OFFSET). Its
 format is DP_GUI_MASTER_CNTL_C bits 11:8.
+
+**Table fog** (not emulated) **[S]**: MISC_3D_STATE_CNTL_REG FOG_TABLE_EN
+selects it. The factor comes from a 256-entry table of 8-bit values, indexed
+by the interpolated **Z**, not W. Load it by writing the start index to
+FOG_TABLE_INDEX, then the entries to FOG_TABLE_DATA (the index advances after
+each write). FOG_3D_TABLE_START, _END and _DENSITY registers exist. The fog
+colour is RGB888. None of these addresses is given.
 
 The chroma key uses TEXTURE_CLR_CMP_CLR_C / _MSK_C. It rejects texels equal to
 the key under the mask, testing the nearest texel of unit 0 before the alpha
@@ -485,6 +551,14 @@ The stencil operation positions are as on Radeon **[A]**.
 
 Stencil operations: 0 keep, 1 zero, 2 replace, 3 increment (saturating),
 4 decrement (saturating), 5 invert. Stencil only works with Z_PIX_WIDTH = 1.
+
+The guide **[S]** gives the same operation codes (without saying whether
+increment and decrement saturate) and the compare as (reference AND mask)
+against (stored value AND mask). It describes the stencil as the top 8 bits
+of a 32-bit word holding 24-bit Z in the low bits, and Z_PIX_WIDTH 2 as a
+32-bit Z buffer (see open questions). Z width doesn't have to match the
+colour buffer. TEX_CNTL_C Z_ENABLE turns the test on and the guide's Z_MASK
+(Z_WRITE_ENABLE) turns writes on.
 
 `STEN_REF_MASK_C` 0x1D40: reference in 7:0, compare mask in 23:16, write mask
 in 31:24.

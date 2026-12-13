@@ -1,7 +1,8 @@
 # Open questions, contradictions, and tests for real hardware
 
 What we know we don't know. Each item says what the sources say and what would
-settle it. Many of these can now be settled with a real Apple OEM Rage 128 GL
+settle it. A measurement on the card settles a question even against ATI's
+documentation. Many of these can now be settled with a real Apple OEM Rage 128 GL
 in an x86 test rig (pcipoke); the ones it has settled are at the end.
 
 ## Contradictions between sources
@@ -25,8 +26,13 @@ GUI_TRIG_OFFSET (CRTC_OFFSET bit 30, "flip pending") and the picture.
 - **Driver [D]:** Mac OS 9's RAVE engine writes the polygon stipple origin
   with Y in bits 20:16, and the emulation reads it there for 3D.
 
+- **Guide [S]:** bits 20:16 are the starting BRUSH_X pointer for *lines*,
+  reloaded at the end of each line (from BRUSH_X, or from the running pointer
+  with POLY_LINE set). It says nothing about the 3D stipple.
+
 Either the 3D stipple reads the origin differently from 2D, or Mac OS 9's Y
-offset has no effect on hardware. **Test:** a stippled triangle with a
+offset has no effect on hardware. The guide's reading suggests the second.
+Probe 1e can check the line use of 20:16 in 2D first. **Test:** a stippled triangle with a
 nonzero Y origin in bits 20:16, then in bits 12:8, read back. The stipple bit
 order (see [3d-engine.md](3d-engine.md)) can be checked in the same run. In
 2D, the bit order applies per byte for the 32-pixel brushes.
@@ -61,10 +67,18 @@ before relying on either.
   0xFFFFFFFF (bit 28), AUX_SC_CNTL = 0 (bit 29) and DP_WRITE_MASK =
   0xFFFFFFFF (bit 30). The CLR_CMP_MSK reset is inferred from the highlight
   sequence alone.
+- **Guide [S]:** bit 28 clears only the two compare function fields; bit 29
+  clears the aux scissor enables; bit 30 sets DP_WRITE_MASK **and**
+  CLR_CMP_MSK to 0xFFFFFFFF. One table calls the bits enable/disable
+  switches, the sample code names them as loads. Mac OS 9 sets bits 28 and
+  30 together, so its output fits either source of the mask reset.
 
 **Test:** set DP_WRITE_MASK, CLR_CMP_CNTL, CLR_CMP_MSK, the compare colours
 and AUX_SC_CNTL to known values, write the GMC with bits 28–30 set, and read
 them all back. Then write a mask after the GMC and check that a fill obeys it.
+Also set each bit **alone**: that separates bit 28's effect on CLR_CMP_MSK
+from bit 30's, and shows whether bit 28 clears all of CLR_CMP_CNTL or only
+its function fields.
 
 ### 10. Z_PITCH_C bit 0
 
@@ -83,17 +97,119 @@ later ATI parts); the emulation always returns 0, so the firmware sees no
 monitor there. **Test:** the same sequence on a card with and without a
 monitor attached.
 
+### 13. POLYSCANLINES (0x18) payload
+
+- **Emulation [A]**, read from ATI's NT driver: per scanline (span count << 16
+  | y), then spans.
+- **Guide [S]** and **86Box [8]** (from Windows 98 driver traffic): an entry
+  count, then per entry a span count, (height << 16 | y) and the spans.
+- Neither says whether a span's end is drawn. 86Box excludes it, from a
+  window frame drawn with nested spans.
+
+**Test:** step 2b, sending both layouts through the CCE with the Mac
+microcode. Then recheck the NT driver capture: it may fit the guide's layout
+with a count of 1.
+
+### 14. TRANS_BITBLT (0x1C) payload
+
+- **Emulation [A]:** CLR_CMP_CNTL, the two reference colours, then any number
+  of BITBLT triples.
+- **Guide [S]:** the same three dwords, then **one** blit, with X in the low
+  half of the positions.
+- **86Box [8]:** one blit, but the Windows drivers put X in the high half, as
+  BITBLT does.
+
+**Test:** step 2b, one packet with two blits and X/Y values that tell the
+packings apart.
+
+### 15. LOAD_PALETTE (0x2C) payload
+
+- **Emulation [A]:** the first dword is the start index.
+- **Guide [S]:** the first dword is a size code (1 = 16 entries, 2 = 256), for
+  2D scaling.
+
+Mac OS 9 loads texture palettes through 0x1968/0x196C instead, so no Mac
+driver output decides it. **Test:** step 2b, load a palette both ways and read
+it back through a palettised scale or texture.
+
+### 16. Scaler block dword 6
+
+- **86Box [8]:** the source start, in half pixels (Y in 29:16, X in 13:0).
+- **Guide [S]:** reserved, write 0.
+
+**Test:** a SCALING packet with a nonzero dword 6. Mac OS 9's CNTL_SCALING
+output shows what it sends there.
+
+### 17. Which CNTL_ header fields a packet carries
+
+- **Emulation [A]:** the source pitch/offset and source scissor dwords are
+  present only for packets with a source.
+- **Guide [S]** and **86Box [8]:** every packet carries the dwords its GMC
+  bits 0–3 ask for.
+
+**Test:** step 2b, a CNTL_PAINT_MULTI with GMC bits 0 and 2 set.
+
+### 18. Mono expansion from the frame buffer
+
+- **Emulation [A]:** a blit with DP_SRC_SOURCE = 2 and SRC_DATATYPE 0 or 1
+  expands a mono bitmap from VRAM.
+- **Guide [S]:** the chip can't expand mono data from the frame buffer, only
+  host data.
+
+**Test:** step 1, a mono blit from a known bit pattern in VRAM.
+
+### 19. Alpha test encoding
+
+- **86Box [8]** and the guide's 3D chapter **[S]:** 0 never, 1 <, 2 <=,
+  3 ==, 4 >=, 5 >, 6 !=, 7 always.
+- The guide's packet appendix **[S]:** 0 never, 1 <, 2 ==, 3 <=, 4 >,
+  5 !=, 6 always.
+
+The emulation uses the first table. **Test:** 3D probes, every function against a few reference values.
+
+### 20. MIN_BLEND 4
+
+- **86Box [8]:** nearest, blended between levels.
+- **Guide [S]:** "1×1 filtering".
+
+**Test:** 3D probes, a mipmapped texture with flat-colour levels.
+
+### 21. Texture combiner details
+
+- Function 13: **86Box [8]** *f*·(1 − texture α) + *x*; **guide [S]**
+  *f* + *x*·texture α.
+- The secondary unit's input: **86Box [8]** uses the primary unit's output
+  for INPUT_FACTOR 4 and 8 alike; the **guide [S]** has 4 as the interpolated
+  colour and 8 as the previous stage's (and likewise 5/9 and alpha 2/4).
+- COLOR_FACTOR 0, 1 and 8: in 86Box **[8]**, reserved in the guide **[S]**.
+
+**Test:** 3D probes, single textured triangles with known texel, vertex and
+constant colours.
+
+### 22. Z_PIX_WIDTH 2
+
+- **86Box [8]:** 32 bits holding 24-bit Z in the upper three bytes.
+- **Guide [S]:** a 32-bit Z buffer.
+
+**Test:** 3D probes, draw with Z_PIX_WIDTH 2 and read the Z buffer back.
+
 ## Assumptions with no source beyond "the drivers work"
 
 **PCI, bus mastering and the CCE**
 
 - AGP_APER_OFFSET as an offset into the host AGP aperture, with the card's
   GART window fixed at 32 MiB.
-- The PIO FIFO window as 0x1000–0x11FF.
+- The PIO FIFO window as 0x1000–0x11FF. The guide calls all of
+  0x1000–0x13FF "CCE FIFO direct access" **[S]**.
 - 0x0740 reporting free FIFO entries in its low byte.
-- PM4_STAT free count (64 in mode 7?) and the FIFO depth per mode.
+- PM4_STAT free count (64 in mode 7?). The guide gives the FIFO split per
+  mode (192 dwords, 64 each for packets, vertices and indirect buffers in
+  modes 7, 8 and 15) **[S]**, but not what PM4_STAT reports.
 - GUI DMA register names (BM_QUEUE_STATUS 0x0A10, table at 0x0A50) and the
-  copy direction for command values other than 0x28xxxxxx.
+  copy direction for command values other than 0x28xxxxxx. The guide
+  documents a system-to-VRAM transfer through BM_SYSTEM_TABLE, with a
+  trigger code in the table address, but gives no addresses and no code for
+  the other direction **[S]**.
 
 **Display and VGA**
 
@@ -104,18 +220,19 @@ monitor attached.
 
 **2D engine**
 
-- The CNTL packet brush operands: one colour for FG_LA mono brushes, a
-  BRUSH_Y_X dword when GMC bit 31 is set.
-- PAINT takes two corners, where PAINT_MULTI takes a position and size.
-- The TRANS_BITBLT payload: CLR_CMP_CNTL, CLR_CMP_CLR_SRC and CLR_CMP_CLR_DST
-  between the GMC state and the blits.
-- POLYSCANLINES spans as (x_right << 16) | x_left, right edge exclusive.
-- POLYLINE points as (y << 16) | x, with DP_CNTL DST_LAST_PEL deciding whether
-  the final point is drawn.
+- The CNTL packet brush operands are now in the guide **[S]** (one colour for
+  FG_LA mono brushes, a BRUSH_Y_X dword when GMC bit 31 is set), apart from
+  its contradiction over 24 bpp colour brushes. Not yet run on the card.
+- PAINT's bottom-right corner being excluded. The two-corner form, and
+  PAINT_MULTI's position and size, are in the guide **[S]**.
+- The TRANS_BITBLT and POLYSCANLINES payloads: see contradictions 13 and 14.
+- DP_CNTL DST_LAST_PEL deciding whether a polyline's final point is drawn.
+  The point packing is in the guide **[S]**.
 - Copy direction for CCE BITBLT_MULTI. The microcode chooses on hardware.
 - HOST_BIG_ENDIAN_EN at 24 bpp (8, 16 and 32 bpp are settled, see below).
 - How a CCE HOSTDATA_BLT packet with fewer data dwords than its rectangle
   needs ends: like HOST_DATA_LAST (finished from the 8-dword buffer) or not.
+  The guide's layout gives every bitmap its own dword count **[S]**.
 - SCALE_PITCH units, 0x1A20 as the scaler source format, and blending only
   when MISC_3D_STATE_CNTL_REG sets a blend function.
 
@@ -130,7 +247,7 @@ monitor attached.
 - CI4 nibble order.
 - 0x1968 taking the palette entry number in its low byte. Mac OS 9 writes
   0x2000 there.
-- The LOAD_PALETTE payload layout.
+- The LOAD_PALETTE payload layout: see contradiction 15.
 - The polygon stipple bit and row order.
 - The TEX_CNTL_C bit 13 name. Its effect is confirmed on hardware.
 - Sample position (pixel centre), the fill rule (top-left) and LOD
@@ -145,11 +262,19 @@ These are worth characterising on hardware if anyone has the time.
 
 - Tiled scanout (CRTC_OFFSET_CNTL TILE_EN).
 - CRTC2, and LVDS/TMDS panel scaling.
-- Dithering, table fog, LOD bias, VQ/S3TC textures (datatype 0).
+- Dithering (the guide describes an error-diffusion and a table mode
+  **[S]**), table fog, LOD bias, VQ/S3TC textures (datatype 0).
 - The direct (non-CCE) setup engine. The Windows NT GDI GradientFill path
   programs RED_X_INC … ALPHA_START (0x1A40–0x1A6C) and a trigger that hasn't
   been decoded.
-- Trapezoid and small-text GUI primitives, and the NEXT_CHAR packet.
+- Trapezoid and small-text GUI primitives, and the NEXT_CHAR packet. The
+  guide documents the SMALL_TEXT (0x93) and NEXT_CHAR (0x19) packet layouts
+  **[S]**; 86Box implements both **[8]**. Neither describes trapezoids. The
+  Rage 128 Pro guide only notes that DST_BRES_ERR/INC/DEC also serve a
+  trapezoid's leading edge **[P]**.
+- The microcode's 24 bpp flag (SET_MODE_24BPP, 0x1F) **[S]**.
+- Table fog, and the texture-lighting stage (TEX_LIGHT_FN / ALPHA_LIGHT_FN)
+  **[S]**.
 - 2D brush codes 14 and 15 used directly. The card draws an odd mix of two
   brush formats (see [2d-engine.md](2d-engine.md)). Nothing is known to use it.
 - Wrong-direction overlapping blits. On the card the result depends on a

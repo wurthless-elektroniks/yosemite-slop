@@ -53,6 +53,11 @@ application: the two cards have different Mac OS drivers.
 An emulator that finishes every operation at once can return 64 here (all
 free, idle).
 
+ATI's idle test **[S]**: wait until GUI_FIFOCNT reads 64, then until
+GUI_ACTIVE clears, then flush the pixel cache. An empty FIFO alone doesn't
+mean an idle engine. The FIFO has 64 entries; check for free entries before
+every FIFOed write or read.
+
 ### Soft reset **[H]**
 
 The XFree86 r128 sequence (force the GUI clocks on in MCLK_CNTL, pulse
@@ -87,6 +92,11 @@ Stalls the engine until **all** the selected conditions hold (AND).
 
 Values seen from drivers: 0x1, 0x2, 0x4, 0x8 and 0x400, plus bit 31 for the
 CRTC2 versions **[D]**. The emulation doesn't stall on these yet.
+
+The guide **[S]** describes the overlay interlock behind bit 11: with
+OV0_STALL_GUI_UNTIL_FLIP set, unlocking the overlay registers drops an
+OV0_SURFACE_IS_FREE signal until the next vblank flip. The wait tests the
+level, not an edge: if the surface is already free there is no stall.
 
 ### Pixel cache **[M]**
 
@@ -172,6 +182,19 @@ compare or the aux scissors off for the operations that follow.
   out the way the Finder shows a selected name: black text on the highlight
   colour.
 
+The software development guide **[S]** describes the bits differently:
+
+- bit 28 clears only the two compare *functions* (CLR_CMP_FCN_SRC and
+  CLR_CMP_FCN_DST);
+- bit 29 clears the AUXn_SC_ENB enable bits;
+- bit 30 sets **both** DP_WRITE_MASK and CLR_CMP_MSK to 0xFFFFFFFF.
+
+The guide also calls bits 28–30 switches that "enable or disable" each
+feature in one place, while its sample code names them as loads ("clear",
+"set"). In its reading, the compare mask reset comes from bit 30 rather than
+bit 28. Mac OS 9's highlight sets both bits, so it can't tell the two readings
+apart. Probe 1f on the card decides it (see open question 9).
+
 Whether bit 28 also resets the compare colours, and whether bit 29 resets the
 aux scissor rectangles themselves, isn't known.
 
@@ -196,7 +219,7 @@ checked against real hardware, unchanged.
 |----------------------------------|--------------------------------------------------------------------------------------------|
 | `DEFAULT_OFFSET` 0x16E0          | Bytes. Keeps bits 25:4 only, so 0x8004 draws at 0x8000 **[H]**                             |
 | `DEFAULT_PITCH` 0x16E4           | 10 bits, units of 8 pixels. Bit 16 also reads back; its meaning is unknown **[H]**         |
-| `DEFAULT_SC_BOTTOM_RIGHT` 0x16E8 | Right in 13:0, bottom in 29:16 (14 bits each read back **[H]**). Reset 0x1FFF_1FFF **[A]** |
+| `DEFAULT_SC_BOTTOM_RIGHT` 0x16E8 | Right in 13:0, bottom in 29:16 (14 bits each read back **[H]**). Reset 0x1FFF_1FFF **[A]**; ATI's engine set-up writes that value **[S]** |
 
 ### Destination datatypes **[M]**
 
@@ -236,7 +259,9 @@ little-endian pixels **[H]**. 24 bpp brushes and blits haven't been tried.
 | 1 | Mono, foreground / leave alone (clear bits don't draw) |
 | 3 | Colour, same format as the destination |
 
-These are as in r128_reg.h **[D]**.
+These are as in r128_reg.h **[D]**, and as in the guide's packet chapter, which
+calls 2 reserved **[S]**. The guide's engine set-up table gives 2 as colour
+instead; it contradicts itself.
 
 ### DP_SRC_SOURCE **[M]**
 
@@ -272,6 +297,12 @@ at 32.
 At 24 bpp the pitch is taken as units of 8 *bytes* rather than 8 pixels
 **[H]** (checked with 24 units drawing 192-byte rows; whether the 16-byte
 rounding applies at 24 bpp hasn't been tried).
+
+The guide **[S]** asks software for pitches that the card's rounding leaves
+alone: a multiple of 8 pixels *and* of 16 bytes, which is a multiple of 16
+pixels at 8 bpp and 128 pixels for mono bitmaps. For 24 bpp it multiplies the
+pixel pitch by 3. It also asks for 128-byte multiples so the chip can use
+block writes.
 
 Coordinates are signed 16-bit. There are many aliases, which differ in
 packing and in whether they start the operation:
@@ -382,17 +413,19 @@ The Linux DRM uses them for cliprects **[D]**.
 ### Brush types (GMC 7:4)
 
 The manual **[M]** lists 0/1, 4–10, 12, 13 and 15. The card also draws
-codes 2, 3 and 11, which the manual leaves out **[H]**.
+codes 2, 3 and 11, which the manual leaves out **[H]**. The guide **[S]** lists
+them, names 2/3 and 11 as 8×1 (8 columns by 1 row) and 4/5 and 12 as 1×8,
+and recommends 2/3, 6/7 and 11 for patterned lines.
 
 | Value | Brush                                                              | Source  |
 |-------|--------------------------------------------------------------------|---------|
 | 0 / 1 | 8×8 mono, FG/BG or FG/leave-alone                                  | [M] [H] |
-| 2 / 3 | 8×1 mono: one row of 8 pixels                                      | [H]     |
+| 2 / 3 | 8×1 mono: one row of 8 pixels                                      | [S] [H] |
 | 4 / 5 | 1×8 mono: one **column** of 8 pixels                               | [M] [H] |
 | 6 / 7 | 32×1 mono (also used for line styles)                              | [M] [H] |
 | 8 / 9 | 32×32 mono (the OpenGL polygon stipple, see 3D)                    | [M] [H] |
 | 10    | 8×8 colour                                                         | [M] [H] |
-| 11    | 8×1 colour: one row of 8 pixels                                    | [H]     |
+| 11    | 8×1 colour: one row of 8 pixels                                    | [S] [H] |
 | 12    | 1×8 colour: one **column** of 8 pixels                             | [M] [H] |
 | 13    | Solid (DP_BRUSH_FRGD_CLR)                                          | [M] [H] |
 | 14    | Not a usable brush (see below)                                     | [H]     |
@@ -406,7 +439,10 @@ Measured with PATCOPY fills, at 32 bpp (8×8 mono also at 8 bpp, colour
 brushes in every depth). The Mac OS 9 and NT drivers' output fits it.
 
 - **Origin:** BRUSH_Y_X holds X in bits 4:0 and Y in bits 12:8. Bits 20:16
-  are ignored by 2D patterns. The pattern is aligned to the **screen**, not
+  are ignored by 2D patterns. The guide **[S]** says what they are for: the
+  starting value of the BRUSH_X pointer for *lines*. At the end of a line it
+  is reloaded from BRUSH_X, or with DP_CNTL POLY_LINE set from the running
+  pattern pointer, so a polyline's pattern carries on across segments. The pattern is aligned to the **screen**, not
   the rectangle: pixel (*x*, *y*) uses pattern column *x* + BRUSH_X and row
   *y* + BRUSH_Y, wrapped to the brush size.
 - **8×8 mono:** 8 bytes in BRUSH_DATA0–1, one byte per row. Row *r* is byte
@@ -486,7 +522,10 @@ Functions **[H]**:
 | 5          | Passes when not equal  | Passes when not equal       |
 | 2, 3, 6, 7 | Always passes          | Never passes                |
 
-So function 7 doesn't flip anything on this chip.
+So function 7 doesn't flip anything on this chip. ATI's software development
+guide **[S]** still documents function 7 as the flip (XOR the source with the
+mono foreground colour) and CLR_CMP_SRC 3 as reserved. The card is what
+counts here.
 
 What gets compared **[H]**:
 
@@ -528,7 +567,9 @@ An operation starts when a width/height register is written (table above).
 - **Screen-to-screen blit:** DP_SRC_SOURCE = 2, colour source. Reads SRC_X/Y
   from SRC_OFFSET/PITCH.
 - **Mono expansion from memory:** DP_SRC_SOURCE = 2 with SRC_DATATYPE 0 or 1.
-  The mono bitmap pitch is SRC_PITCH × 8 × 8 *bits* per row **[A]**.
+  The mono bitmap pitch is SRC_PITCH × 8 × 8 *bits* per row **[A]**. The
+  guide says the chip **can't** expand mono data that sits in the frame
+  buffer, only host data **[S]**. Untested on the card (see open questions).
 - **Host data:** DP_SRC_SOURCE = 3 or 4. The rectangle waits for data at
   `HOST_DATA0–7` 0x17C0–0x17DC (any of them, one stream), with
   `HOST_DATA_LAST` 0x17E0 marking the end **[M]**. How the card takes it is
@@ -628,8 +669,16 @@ the data the rectangle needs, or ends with HOST_DATA_LAST):
 |----------|-------|
 | `DST_BRES_ERR` 0x1628, `DST_BRES_INC` 0x162C, `DST_BRES_DEC` 0x1630 | 18-bit signed |
 | `DST_BRES_LNTH` 0x1634 (or `_SUB` 0x1638) | Length; writing it draws the line |
+| `DP_CNTL_XDIR_YDIR_YMAJOR` 0x16D0 | X direction in bit 31, Y direction in bit 15, Y major in bit 2 **[S]/[8]** (the address is from 86Box) |
 
 The line starts at DST_X/Y, with direction and major axis from DP_CNTL.
+
+ATI's PIO line code **[S]** writes DST_Y_X, then DP_CNTL_XDIR_YDIR_YMAJOR, then
+ERR = −major, INC = 2·minor, DEC = −2·major, and last LNTH = major + 1, so the
+length counts both end points. It draws patterned lines the same way with a
+line brush and ROP PATCOPY. ATI's engine set-up clears ERR, INC and DEC. The
+step rule below and which way a zero error goes haven't been measured (probe
+1e).
 
 At each step: plot, step the major axis, add INC to the error. When the error
 is ≥ 0, step the minor axis and add DEC **[A]** (standard). Afterwards DST_X/Y
@@ -684,4 +733,22 @@ capture queue counts, BM_GUI_ACTIVE in bit 30) and `BM_ABORT` at 0x0A88. It
 has no register at 0x0A10 or 0x0A50 and no descriptor format.
 
 Other command values, and the opposite copy direction, haven't been seen.
+
+The guide **[S]** documents the same 16-byte descriptor, with differences:
+
+| Dword | Contents                                                                                                                                                    |
+|-------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 0     | Frame buffer offset, 23:0                                                                                                                                   |
+| 1     | System memory (physical) address                                                                                                                            |
+| 2     | Byte count in 11:0 (4 KiB at most). Bit 30: don't advance the frame buffer offset (for streaming into one address, such as a register). Bit 31: end of list |
+| 3     | Reserved                                                                                                                                                    |
+
+The source address decides the byte alignment: its bits 1:0 replace the
+destination's. The table must be contiguous and 16-byte aligned. A
+system-to-frame-buffer copy starts by writing the table address ORed with a
+SYSTEM_TRIGGER code (0 for that direction) to BM_SYSTEM_TABLE. The end of the
+list raises BUSMASTER_EOL in GEN_INT_STATUS. The guide gives no address for
+BM_SYSTEM_TABLE and doesn't list the other trigger codes. Mac OS X's bit 0 in
+the table address would fit a trigger code for the other direction, but that
+is a guess.
 `BM_CHUNK_0_VAL` routing applies (GUI DMA sets PM4_RD and GLOBAL force-to-PCI).

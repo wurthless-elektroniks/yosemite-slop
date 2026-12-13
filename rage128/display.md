@@ -119,6 +119,13 @@ PPllClk = N × ref / M        (VCO)
 pixel clock = PPllClk / post
 ```
 
+The guide **[S]** gives the feedback divider N as 128–255 and the usable post
+dividers as 1, 2, 3, 4, 6, 8 and 12. Boards use a 29.50, 28.63 or 14.32 MHz
+reference. Drivers take the reference, the reference divider and the PLL's
+minimum and maximum output from the video BIOS's PLL block (offsets 0x0E,
+0x10, 0x12 and 0x16; one sentence gives 0x18 for the minimum), so the guide
+itself gives no VCO range.
+
 The manual's legal VCO range is **125–250 MHz** **[M]**. ATI's NT miniport
 instead falls back to a **118–236 MHz** VCO and reference divider 64 when it
 finds no PLL block in the BIOS. It assumes a **29.50 MHz** reference crystal
@@ -183,6 +190,15 @@ next 8 are 64 XOR bits, MSB first within each byte.
 | 1 | 1 | invert screen |
 
 With double scan each cursor row is shown twice.
+
+The guide **[S]** confirms the image format and colour table, and adds:
+
+- the cursor is placed by its top-left corner, which is also the hot spot;
+- CUR_HORZ_VERT_OFF trims a smaller cursor out of the 64×64 image (ATI's code
+  writes 64 − width and 64 − height);
+- with a negative position the chip doesn't show the cursor at all, so a
+  cursor partly off the top or left edge needs the offsets and the image
+  start adjusted instead.
 
 **CUR_OFFSET low 4 bits are ignored** (the cursor is fetched in whole 16-byte
 rows) **[A]**. Evidence: both Mac OS 9 ndrvs put the image at offset 64 and,

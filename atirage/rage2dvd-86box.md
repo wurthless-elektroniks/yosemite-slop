@@ -158,8 +158,12 @@ Caveats:
   scissors 14 bits (commit 91f0dda29) because Midway TouchMaster II, which runs only on the IIC, writes
   SC_LEFT_RIGHT 0x1FFF3FFF and draws everything through the front-end scaler: at 13 bits that is −1 to
   −1 and nothing would show. That is an inference from software that worked on real hardware, made in
-  the emulator, and it fits a scaler that ignores the scissors as well as one with 14-bit scissors. The
-  streams here are the IIC's replayed on a II+DVD; the patch keeps 14 bits on the IIC until that's
+  the emulator, and it fits a scaler that ignores the scissors as well as one with 14-bit scissors. Nor
+  is the chip certain: 86Box's own comments say both that the game's kernel attaches only to the IIC
+  (4756h) and that its diag passes only the AGP Rage Pro (4742h), its `dl.r2c` built `-DRAGEPROAGP`, so
+  the machine may have shipped with a Rage Pro. (The display server versions 86Box names, 2.03 and
+  3.0x, look like Midway's PC-based TouchMaster Infinity of 1999, not the earlier PCB TouchMasters.)
+  The streams here are the IIC's replayed on a II+DVD; the patch keeps 14 bits on the IIC until that's
   measured.
 - [?] Only 3D trapezoids are measured. 86Box gives the GT-B's 2D engine 14-bit scissors (after the RAGE
   LT PRO guide); the II+DVD's 2D width is unmeasured.

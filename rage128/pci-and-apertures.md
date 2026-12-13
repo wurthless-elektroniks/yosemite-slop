@@ -87,7 +87,7 @@ so it must set the bit through config space as well.
 | 0x0000–0x00FF | Non-GUI registers, also in I/O space (BAR1) |
 | 0x0100–0x0EFF | Non-GUI registers, MMIO only |
 | 0x0F00–0x0FFF | PCI config image, read-only **[M][H]** |
-| 0x1000–0x13FF | CCE (the PIO FIFO window starts at 0x1000) |
+| 0x1000–0x13FF | CCE (the PIO FIFO window starts at 0x1000). "CCE FIFO direct access" in the guide **[S]** |
 | 0x1400–0x1FFF | GUI registers: FIFOed, **dword access only** |
 
 Display and config registers allow 8, 16 and 32-bit access **[M]**. One Mac
@@ -149,7 +149,9 @@ Details measured on a real card **[H]**:
 
 The two linear apertures exist **for PowerMac** **[M]**: a big-endian host
 gets one register aperture it can map cacheable and linear apertures with
-separate swap settings. VRAM itself is little-endian. All engine-side
+separate swap settings. The guide **[S]** says the same, suggests the second
+register aperture for big-endian access on a Mac (and for write-combining on
+a PC), and asks for apertures on 32 MiB boundaries. VRAM itself is little-endian. All engine-side
 structures (command buffers, vertex data, textures, GART tables, descriptors)
 are little-endian.
 
@@ -161,14 +163,14 @@ are little-endian.
 | Register | Notes |
 |----------|-------|
 | `CONFIG_MEMSIZE` 0xF8 | VRAM size in bytes, 1 MiB granularity, max 32 MiB **[M]**. The Mac Open Firmware driver writes 16 MiB here, and it reads back **[D][H]** |
-| `CONFIG_MEMSIZE_EMBEDDED` 0x114 | Reads 0 in the emulation **[A]** |
+| `CONFIG_MEMSIZE_EMBEDDED` 0x114 | Reads 0 in the emulation **[A]**. The guide says no Rage 128 has embedded memory; it was meant for a later part **[S]** |
 | `MEM_CNTL` 0x140 | Memory type. The emulation sets 1 (SDR SGRAM) at reset **[A]**. The Mac Open Firmware driver writes 0x6000_4300 **[D]** |
 | `MEM_SDRAM_MODE_REG` 0x158 | 0x0030_0000 at power-on **[H]**. The Mac Open Firmware driver read-modify-writes it, setting bit 31 for about 32 ms to issue an SDRAM mode-register set, then clearing it; later it writes 0x0031_0031 and repeats the bit 31 pulse **[D]** |
 | 0x144–0x154 | `EXT_MEM_CNTL` 0x144, `MEM_ADDR_CONFIG` 0x148, `MEM_INTF_CNTL` 0x14C, `MEM_STR_CNTL` 0x150, `MEM_INIT_LAT_TIMER` 0x154 (names from an early Linux `aty128.h`, **[D]**). The Mac Open Firmware driver's values are in [mac-drivers.md](mac-drivers.md) |
 | `HW_DEBUG` 0x128, `HOST_PATH_CNTL` 0x130 | Names from the same header **[D]**. Open Firmware writes 0x0C and 0x7F |
 | `AGP_BASE` 0x170, `AGP_CNTL` 0x174 | |
 | `AGP_APER_OFFSET` 0x178 | AGP image within the card's address space. The manual gives 32 MiB **[M]**. The emulation treats it as an offset into the host's AGP aperture, with the card-side window fixed at 32 MiB **[A]** |
-| `PCI_GART_PAGE` 0x17C | PCI scatter-gather table base (8192 dword entries). Bit 0 = disable the PCI GART **[M]**. See [cce-pm4.md](cce-pm4.md) |
+| `PCI_GART_PAGE` 0x17C | PCI scatter-gather table base (8192 dword entries). Bit 0 = disable the PCI GART **[M]**. The guide limits the PCI GART to 4 MiB on PCI cards **[S]**. See [cce-pm4.md](cce-pm4.md) |
 | `BUS_CNTL` 0x30 | Bit 6 = BUS_MASTER_DIS **[D]** |
 
 ## The card's own address space
@@ -178,7 +180,8 @@ buffers) are 26-bit card addresses:
 
 - **0 – 32 MiB:** local VRAM (mirrored if smaller).
 - **32 MiB – 64 MiB:** the AGP / PCI GART window. Linux (`R128_AGP_OFFSET`) and
-  Mac OS X both put GART memory at card address 0x0200_0000 **[D]**.
+  Mac OS X both put GART memory at card address 0x0200_0000 **[D]**, and the
+  guide describes the same split **[S]**.
 
 Texture offsets use bits 25:0 for the address and bits 31:30 to choose a tiled
 layout **[8]**.

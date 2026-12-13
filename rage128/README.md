@@ -7,6 +7,8 @@ Claude analyzed the following to generate this:
 - ATI's RAGE 128 VR/GL Register Reference Manual (RRG-G04100-C)
 - ATI's RAGE 128 PRO Register Reference Guide (RRG-G04500-C), for the colour
   compare and datapath registers
+- ATI's RAGE 128 Software Development Guide (SDK-G04000), for the CCE packet
+  formats, CCE start-up and the 3D state values
 - 86Box's Rage 128 emulation
 - The X.Org r128, Linux aty128fb, Linux r128 DRM and Mesa r128 drivers
 - ATI's "Rage 128 driver 1.02" CD for Windows 9x/NT4/2000/XP, including
@@ -42,6 +44,7 @@ Every non-obvious fact carries one or more of these tags:
 |-----|---------|
 | **[M]** | ATI *RAGE 128 VR/GL Register Reference Manual*, P/N RRG-G04100-C rev 0.02, Jan 1999 (eng. doc rev 2.238, 300 pp). Official, but it covers config/PLL/pixel cache, PCI/AGP, VGA, CRTC/DAC/memory controller, the 2D engine and misc. **The 3D/scaler, CCE and video/DVD chapters are missing.** So it has no PM4 packet formats, no CCE (0x1000–0x13FF) registers and few 3D registers. |
 | **[P]** | ATI *RAGE 128 PRO Register Reference Guide*, P/N RRG-G04500-C rev 1.01, Jan 2000 (on bitsavers). Official, but written for the Rage 128 Pro, so check it against [M] where both cover a register. Its bus mastering section is empty. |
+| **[S]** | ATI *RAGE 128 Software Development Guide*, P/N SDK-G04000 rev 0.01, Aug 1999 (372 pp, a first draft). Official. It has what the register manual lacks: the CCE packet formats (its appendix F), microcode loading, ring and indirect buffers, the PCI GART, PIO line drawing, and the names and values of the 3D state fields. It gives almost no register addresses or bit positions outside the packets, and it contradicts itself in places. |
 | **[D]** | Seen in a shipping driver: disassembly of ATI's Mac OS 9 / Mac OS X / Windows drivers, or the X.Org r128, Linux aty128fb and r128 DRM sources. "Drivers do this" does not mean "hardware requires this". |
 | **[8]** | Taken from 86Box's Rage 128 implementation (`vid_ati_rage128*.c`), which was checked against games on real cards. |
 | **[H]** | Checked on a real card: rendering compared side by side on real hardware, or registers and VRAM probed directly on an Apple OEM Rage 128 GL PCI card in a test rig. |
@@ -49,6 +52,13 @@ Every non-obvious fact carries one or more of these tags:
 
 Where two sources disagree, both are given and the disagreement is listed in
 [open-questions.md](open-questions.md).
+
+**The card has the final say.** ATI's documents ([M], [P], [S]) are sources
+like any other, not the authority. Where one of them disagrees with a
+measurement on a real card **[H]**, the card is right and the document is
+noted as wrong for this chip. Where a document disagrees with the drivers or
+the emulation and nothing has been measured, the question stays open until a
+test on the card settles it.
 
 ## Files
 
@@ -98,7 +108,7 @@ The source for these notes:
   `src/mame/apple/macyosemite.cpp`);
 - notes kept while disassembling the Mac OS 9 "ATI Rage 128 3D Accelerator"
   RAVE extension (PEF, built 2002-09-03);
-- the register manual cited above;
+- the register manual and the software development guide cited above;
 - testing Unreal (RAVE) and Nanosaur under Mac OS 9, and Chess (OpenGL) under
   Mac OS X, against a real card;
 - register-level probes of a real Apple OEM Rage 128 GL PCI card (1002:5245
