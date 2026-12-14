@@ -181,7 +181,11 @@ Engine" and exports `TtRegister` / `TtDeRegister`.
     0x8 (CRTC_VLINE), 0x400 (CMDFIFO).
   - The CRTC2 versions have bit 31 set. The VR/GL manual documents no CRTC2.
 - **SURFACE windows** (0x0B00–0x0B3C) are programmed. Mac OS 9 is the only
-  driver seen doing this.
+  driver seen doing this. On a card they only translate with SURFACE_DELAY
+  bit 8 (SURF_TRANSLATION_DIS) clear, and the tile layout has a tile-row
+  swap the emulation doesn't do (see
+  [pci-and-apertures.md](pci-and-apertures.md)); whether OS 9 clears bit 8
+  hasn't been checked.
 
 Games checked against a real card: **Unreal** (RAVE renderer, retail and patc
 224) and **Nanosaur**. Under Mac OS X: **Chess** (OpenGL). See the "looks wrong but matches hardware" and

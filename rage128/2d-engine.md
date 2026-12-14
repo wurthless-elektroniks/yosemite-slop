@@ -214,7 +214,7 @@ real hardware, unchanged.
 | Register                         | Notes                                                                                      |
 |----------------------------------|--------------------------------------------------------------------------------------------|
 | `DEFAULT_OFFSET` 0x16E0          | Bytes. Keeps bits 25:4 only, so 0x8004 draws at 0x8000 **[H]**                             |
-| `DEFAULT_PITCH` 0x16E4           | 10 bits, units of 8 pixels. Bit 16 also reads back; its meaning is unknown **[H]**         |
+| `DEFAULT_PITCH` 0x16E4           | 10 bits, units of 8 pixels. Bit 16 is the default tile flag: a GMC default load copies it into DST_PITCH / SRC_PITCH bit 16 **[H]** |
 | `DEFAULT_SC_BOTTOM_RIGHT` 0x16E8 | Right in 13:0, bottom in 29:16 (14 bits each read back **[H]**, loaded whole by the GMC, 14-bit signed like every scissor edge **[H]**). Reset 0x1FFF_1FFF **[A]**; ATI's engine set-up writes that value **[S]** |
 
 ### Destination datatypes **[M]**
@@ -244,8 +244,13 @@ in 23:16. On the card those are the only bits that read back
 
 The 2D engine draws datatypes 2, 3, 4 and 6 (8, 15, 16 and 32 bpp) as
 expected, with fills, ROPs and brushes checked in all four **[H]**. Datatype 5
-(24 bpp) works too, for solid fills and colour host data, with 3-byte
-little-endian pixels **[H]**. 24 bpp brushes and blits haven't been tried.
+(24 bpp) works too, with 3-byte little-endian pixels: fills, ROPs, the write
+mask, blits in every direction, lines, line patterns and host data behave as
+at the other depths **[H]**. Wherever a source or a compare is involved,
+though, the engine seems to run 24 bpp as 8 bpp with three bytes a pixel
+**[H]**: colour compare and mono expansion from memory work **per byte**, and
+colour brushes take 4 bytes a brush pixel. See the sections on each
+([24 bpp differences](#24-bpp-differences-h) collects them).
 
 ### Source datatypes
 
@@ -277,8 +282,8 @@ These are ignored when SCALE_3D_FCN ≠ 0.
 | Register                                             | Notes                                                                                                         |
 |------------------------------------------------------|---------------------------------------------------------------------------------------------------------------|
 | `DST_OFFSET` 0x1404, `SRC_OFFSET` 0x15AC             | Byte offsets. DST_OFFSET keeps bits 25:4 only **[H]**                                                         |
-| `DST_PITCH` 0x1408, `SRC_PITCH` 0x15B0               | 10 bits, units of **8 pixels**. DST_PITCH bits 18:16 also read back; their meaning is unknown **[H]**         |
-| `DST_PITCH_OFFSET` 0x142C, `SRC_PITCH_OFFSET` 0x1428 | Combined form: offset in 20:0, pitch in 30:21 (pixels/8), tile in bit 31 **[M]**. Write-only: reads 0 **[H]** |
+| `DST_PITCH` 0x1408, `SRC_PITCH` 0x15B0               | 10 bits, units of **8 pixels**. Bit 16 = tiled **[H]**. DST_PITCH bits 18:17 multiply the destination pitch (below) **[H]**; SRC_PITCH keeps only bit 16 **[H]** |
+| `DST_PITCH_OFFSET` 0x142C, `SRC_PITCH_OFFSET` 0x1428 | Combined form: offset in 20:0, pitch in 30:21 (pixels/8), tile in bit 31, which sets PITCH bit 16 **[H]**. Write-only: reads 0 **[H]** |
 
 The manual contradicts itself on the units of the packed offset. The DST
 description says 32-byte aligned; the SRC description says 64-bit words.
@@ -293,9 +298,23 @@ for the source, destination and default pitches alike. The byte pitch is
 count loses 8 bytes per row, so 3 units draw at 16 bytes per row and 5 units
 at 32.
 
+**Tiled surfaces** **[H]**: PITCH bit 16 selects the tiled layout in
+[pci-and-apertures.md](pci-and-apertures.md) (64×16-byte tiles, every
+other tile row swapped in a base- and pitch-dependent way). The engine
+uses the rounded pitch for it too. DP_CNTL's DST_X_TILE / DST_Y_TILE
+(bits 3/4) change nothing **[H]**.
+
+**DST_PITCH bits 18:17** multiply the destination pitch **[H]**: 1 → ×2,
+2 → ×4, 3 → ×1, for tiled and linear destinations alike at 8, 16 and 32 bpp
+(the tile stride and swap then follow the multiplied pitch). They are
+**sticky**: only a DST_PITCH write changes them. DST_PITCH_OFFSET writes,
+GMC default loads and an engine soft reset leave them alone (the first two
+set bit 16 only). No driver seen sets them; drawing every second or fourth
+line of a surface (fields, say) is the obvious use.
+
 At 24 bpp the pitch is taken as units of 8 *bytes* rather than 8 pixels
-**[H]** (checked with 24 units drawing 192-byte rows; whether the 16-byte
-rounding applies at 24 bpp hasn't been tried).
+**[H]**, and the 16-byte rounding applies there too: 3, 5, 9, 25 and 27 units
+draw at 16, 32, 64, 192 and 208 bytes per row **[H]**.
 
 The guide **[S]** asks software for pitches that the card's rounding leaves
 alone: a multiple of 8 pixels *and* of 16 bytes, which is a multiple of 16
@@ -337,7 +356,7 @@ last row for host data), which is wrong.
 | 0 | DST_X_DIR (1 = left to right) |
 | 1 | DST_Y_DIR (1 = top to bottom) |
 | 2 | DST_Y_MAJOR (lines) |
-| 3 / 4 | DST_X_TILE / DST_Y_TILE |
+| 3 / 4 | DST_X_TILE / DST_Y_TILE: no effect on 2D drawing **[H]** |
 | 5 | DST_LAST_PEL: draw the last pixel of a line |
 | 7 | TRAIL_FILL_DIR |
 | 8 | BRES_SIGN |
@@ -476,7 +495,14 @@ brushes in every depth). The Mac OS 9 and NT drivers' output fits it.
   leftmost pixel is dword bit 7, not bit 31.
 - **Colour brushes:** packed pixels at the destination depth, little-endian
   through BRUSH_DATA. 8×8 takes pixel *row* × 8 + *column*, 8×1 pixel
-  *column*, and 1×8 pixel *row*.
+  *column*, and 1×8 pixel *row*. **At 24 bpp each brush pixel takes 4 bytes**
+  (the low 3 used), as at 32 bpp, so an 8×8 colour brush fills all 64
+  registers **[H]**.
+- **At 24 bpp the columns count from the rectangle's left edge rounded down
+  to 8 pixels**: pixel *x* uses column *x* − (left & ~7) + BRUSH_X **[H]**.
+  Only the 32-pixel brushes (32×1, 32×32) can tell; the 8-wide ones come out
+  screen-aligned anyway. Rows are screen-aligned as at every depth. Measured
+  left to right only.
 - **Codes 14 and 15** don't draw a pattern anyone would use. At 32 bpp with
   origin 0, each pixel is BRUSH_DATA*n* ORed with the 8×8 colour pixel
   [*n*][(*x* − rectangle left) & 7], where *n* = *y* & 7. That looks like two
@@ -556,6 +582,12 @@ What gets compared **[H]**:
   against the source scissor **[A]**.
 - Only the pixel's own bits are compared. At 8 bpp that's bits 7:0 of the
   pixel, the compare colours and the mask.
+- **At 24 bpp the compare works per byte** **[H]**: each byte of the
+  destination pixel is tested against the same byte of the compare colour
+  under the same byte of the mask, and that byte alone is written or kept.
+  A pixel can come out partly drawn. The high bytes of the colour and mask
+  are ignored. Measured for the destination function; the source function is
+  assumed to work the same way **[A]**.
 
 Compare colours are in `CLR_CMP_CLR_SRC` 0x15C4 and `CLR_CMP_CLR_DST` 0x15C8.
 The mask at 0x15CC is called `CLR_CMP_MSK` in the guide **[P]** (CLR_CMP_MASK
@@ -645,6 +677,15 @@ The defects, none of them emulated:
   only shows the first-block defect.
 - **Right to left** scrambles the row, as it does for host data.
 
+**At 24 bpp every destination byte takes a source bit of its own** **[H]**:
+the bits run in order from bit 3 × SRC_X of the row, one per byte, and on
+past the row's end into the next row's bits, and each byte gets the same
+byte of DP_SRC_FRGD_CLR or DP_SRC_BKGD_CLR (or is left alone, for datatype
+1). The ROP works per byte too. So a 24 bpp pixel can mix foreground and
+background bytes, and a source row needs 3 bits a pixel. Measured left to
+right with SRC_X 5 and 16-byte-aligned destination rows (where the defects
+above don't show).
+
 ### Host data **[H]**
 
 All of this was measured with direct register writes on the real card: 8, 15,
@@ -672,8 +713,9 @@ pixel: the two bytes of each 16 bpp pixel, all four bytes of a 32 bpp pixel,
 nothing at 8 bpp. It never affects mono data. A GMC write leaves the bit
 alone. This is what the Mac OS 9 accelerator relies on: it copies big-endian
 pixels into its command buffers unswapped, sets the bit at 16 and 32 bpp, and
-sends the same unswapped glyph and icon bitmaps at every depth **[D]**. Its
-effect at 24 bpp hasn't been tried.
+sends the same unswapped glyph and icon bitmaps at every depth **[D]**. At
+24 bpp it does nothing **[H]**. Mono host data at 24 bpp expands per pixel
+as at the other depths (MSB and LSB first, FG/BG and leave-alone) **[H]**.
 
 **Scissor, ROP, write mask:** as for any other source. Clipped pixels still
 use up their data.
@@ -703,16 +745,41 @@ the data the rectangle needs, or ends with HOST_DATA_LAST):
   rest, even when the rectangle already has every pixel it needs. 4, 12, 16,
   48, 52 and 104 dwords completed; 5, 6, 9, 21, 39 and 65 hung, each sent
   exactly as the rectangle needed.
-- It only starts drawing once 8 dwords (a full buffer) or all of the
-  rectangle's data are in. Mono 6 of 12 drew nothing; 9 of 9 drew 8; colour
-  6 of 6 drew 4. This is the least certain rule: no colour transfer has yet
-  stopped short of both.
+- **Mono** data only starts drawing once 8 dwords (a full buffer) or all of
+  the rectangle's data are in: 6 of 12 drew nothing (three times), 9 of 9
+  drew 8. **Colour** data doesn't wait: 6 of 20 drew the first 4 dwords'
+  pixels, 6 of 6 drew 4.
 - While it waits, its FIFO is empty but GUI_STAT stays busy, and a pixel
   cache flush never finishes. **A VRAM access then hangs the PCI bus.** A GUI
   soft reset (without the usual flush first) clears it. If the engine had
   stopped partway through a row, the reset loses the aligned 16 bytes of VRAM
   holding the last pixel drawn, apparently a pixel cache line not yet written
   back. Stopped at the end of a row, it loses nothing.
+- GUI_STAT reads 0xAC00_0040 while the engine waits, 0xAD00_0040 while a
+  mono transfer hasn't started drawing yet.
+
+The emulation models all of this (the units, the start rule, the buffer's
+stored form, GUI_STAT busy and the soft reset's loss) for rectangles started
+through the registers. A CCE HOSTDATA_BLT packet doesn't report busy: packets
+run to completion, and how the microcode ends a short one isn't known.
+
+### 24 bpp differences **[H]**
+
+Measured with pcipoke (rage128_2d_24bpp.py, run 20261214-135237): the same as
+the other depths for fills, ROPs, the write mask, blits (all four directions,
+overlaps, separate source pitch), lines and line patterns, colour host data
+and mono host data; different in four places, all of which look like an
+8 bpp engine with three bytes a pixel:
+
+- colour compare per byte (see Colour compare);
+- mono expansion from memory one bit per byte (see above);
+- colour brushes at 4 bytes a brush pixel, and brush columns from the
+  rectangle's left edge rounded down to 8 (see Brushes);
+- tiled surfaces follow the layout in [pci-and-apertures.md](pci-and-apertures.md)
+  with the pitch register in 8-byte units, pixels straddling tile columns
+  byte by byte.
+
+HOST_BIG_ENDIAN_EN does nothing at 24 bpp.
 
 ## Bresenham lines
 

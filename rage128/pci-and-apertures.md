@@ -102,7 +102,8 @@ later ATI parts **[A]**.
 - `MM_INDEX` 0x00 / `MM_DATA` 0x04 **[M]**. With `MM_INDEX` bit 31 (MM_APER)
   clear, MM_DATA reaches the register at that offset. With it set, MM_DATA
   reaches linear aperture 0 at that offset **[M][H]**. Accesses through MM_DATA
-  are **not** subject to the SURFACE windows (below) **[A]**.
+  **are** translated by the SURFACE windows (below), like linear aperture
+  accesses **[H]**.
   - With bit 31 clear, only the low 13 bits pick the register: the index
     wraps at the 8 KiB register file, so 0x2F00, 0x4F00 and 0x0010_0F00 all
     reach 0x0F00, and 0x000F_0000 reaches MM_INDEX itself and reads back its
@@ -188,49 +189,96 @@ layout **[8]**.
 
 ## Surfaces and tiling
 
-### SURFACE windows (0x0B00–0x0B3C) **[M]**
+### SURFACE windows (0x0B00–0x0B3C) **[M][H]**
 
 The manual confirms these as Rage 128 registers. Mac OS 9 programs them;
 nothing else seen does **[D]**.
 
 | Register | Notes |
 |----------|-------|
-| `SURFACE_DELAY` 0xB00 | POW2 (3:0, default 3), NONPOW2 (7:4, default 5), SURF_TRANSLATION_DIS (bit 8, default 1) |
-| `SURFACEn_LOWER_BOUND` 0xB04 + 0x10·n | 64-byte granular, bits 25:0 |
-| `SURFACEn_UPPER_BOUND` 0xB08 + 0x10·n | 64-byte granular, bits 25:0 |
-| `SURFACEn_INFO` 0xB0C + 0x10·n | SURFn_PITCHSEL in bits 4:0 |
+| `SURFACE_DELAY` 0xB00 | POW2 (3:0), NONPOW2 (7:4), SURF_TRANSLATION_DIS (bit 8) **[M]**. Bits 8:0 read back (higher bits not tried) **[H]**. 0x131 on the rig after its init **[H]** (manual defaults 3, 5, 1) |
+| `SURFACEn_LOWER_BOUND` 0xB04 + 0x10·n | Keeps bits 25:6 (64-byte granular) **[H]**. Inclusive |
+| `SURFACEn_UPPER_BOUND` 0xB08 + 0x10·n | Keeps bits 25:6 **[H]**. **Exclusive** **[H]** |
+| `SURFACEn_INFO` 0xB0C + 0x10·n | SURFn_PITCHSEL, bits 4:0; nothing else reads back **[H]** |
 
 There are 4 surfaces (n = 0–3).
 
 PITCHSEL (bytes per line): 0 = linear (window off), 1–7 = 64, 128 … 4096,
 8 = 640, 9 = 1280, 10 = 2560, 11 = 5120, 12 = 1600, 13 = 3200, 14 = 6400,
-15 = 832, 16 = 1664, 17 = 3328, 18 = 1920, 19 = 3840.
+15 = 832, 16 = 1664, 17 = 3328, 18 = 1920, 19 = 3840 **[M]** (every code
+checked on the card **[H]**).
 
-Model used **[A]**: a host access through a linear aperture whose address falls
-in [LOWER, UPPER) sees a tiled surface as if it were linear, at that window's
-pitch. Every pitch is a multiple of 64, so a dword access never crosses a tile
-column.
+A host access, through a linear aperture or through MM_DATA, whose address
+falls in [LOWER, UPPER) of a window with PITCHSEL ≠ 0 sees the tiled surface
+that starts at LOWER as if it were linear at the window's pitch **[H]**. The
+layout is the one below, with LOWER as the base, and matches what the 2D
+engine draws: a surface the engine tiles reads back linear through a window
+**[H]**. **SURF_TRANSLATION_DIS set turns every window off** **[H]**; with
+the rig's 0x131 nothing is translated until software clears it.
 
-### Tile layout **[8]**
+### Tile layout **[H]**
 
-Tiles are 64 bytes × 16 lines (1 KiB), stored row by row. Byte `xb` of line
-`y`, for a surface of pitch `P` bytes, is at:
+Measured with pcipoke (rage128_2d_tile.py, runs 20261214-131454 to -133436;
+rage128_2d_24bpp.py, run 20261214-135237) through the windows and the 2D
+engine at 8, 16, 24 and 32 bpp (at 24 bpp `reg` counts 8-byte units). One rule fits
+every case. 86Box's formula **[8]** (which notes that ATI's guide misprints
+its third term), and MAME's after it, get the plain layout right and miss
+the swap.
+
+Tiles are 64 bytes × 16 lines (1 KiB). Let `P` be the surface's byte pitch
+(after the 2D engine's rounding down to 16 bytes, which only matters at
+8 bpp), `reg` = `P / (8 · bytes per pixel)`, or `P / 8` at 24 bpp (the pitch
+register, units of 8 pixels, 8 bytes at 24 bpp; for a window every pitch is
+a multiple of 64, so bit 0 is clear), and `B` the base. Byte `xb` of line `y` is at `B + L`, possibly swapped:
 
 ```
-16·P·(y / 16) + 1024·(xb / 64) + 64·(y % 16) + (xb % 64)
+S = 16 · (reg & ~1) · unit       // unit: 8 · bytes per pixel, 8 at 24 bpp
+                                 // (S = 16·P unless reg is odd)
+L = S·(y / 16) + 1024·(xb / 64) + 64·(y % 16) + (xb % 64)
+
+if ((y / 16) + (reg & 1)) is odd:
+    k    = min(trailing zeros of floor(P / 64), trailing zeros of B / 1024)
+           (0 if B isn't a multiple of 1024; B = 0 counts as aligned)
+    mask = k == 0 ? 0 : k < 3 ? 1 : 5
+    address = (B + L) XOR (mask << 10)
+else
+    address = B + L
 ```
 
-This only applies when P is a nonzero multiple of 64. Otherwise treat the
-surface as linear. 86Box notes that ATI's programming guide **misprints the
-third term**.
+In words:
+
+- For a pitch that is a multiple of 64 bytes the tiles go row by row, as
+  the guide says, but **every other tile row has its tiles swapped**: in
+  pairs (XOR 1 on the tile index) when the pitch in tiles and the base in
+  KiB are both even, and also in halves of 8-tile groups (XOR 5) when both
+  are multiples of 8. With an odd number of tiles per row, or a base on an
+  odd KiB, nothing moves. It looks like a bank interleave on address bits
+  10 and 12.
+- The swap is an XOR on the **absolute** address, so it depends on the
+  base: the same surface at 0x20000 and at 0x20400 is laid out differently.
+- A pitch that isn't a multiple of 64 still tiles. Tile rows are 16 × the
+  pitch apart with the register's bit 0 dropped, so at 32 bpp (bit 0 set
+  for any such pitch) they are a whole number of KiB apart and the last,
+  partial tile of a row overlaps the next row's first. At 8/16 bpp with
+  bit 0 clear they are exactly 16 × the pitch apart and tiles straddle
+  1 KiB boundaries. Bit 0 also flips which rows are swapped. The guide
+  only allows multiples of 64 **[S]**.
 
 Tiling is selected per surface:
 
-- `DST_PITCH_OFFSET` / `SRC_PITCH_OFFSET` bit 31 (2D);
-- `DST_PITCH_OFFSET_C` bit 31 (3D colour);
-- `Z_PITCH_C` bit 16 (Z);
-- texture offset bits 31:30;
+- 2D: `DST_PITCH` / `SRC_PITCH` bit 16, which `DST_PITCH_OFFSET` /
+  `SRC_PITCH_OFFSET` bit 31 loads and a GMC default load copies from
+  `DEFAULT_PITCH` bit 16 **[H]** (see [2d-engine.md](2d-engine.md));
+- `DST_PITCH_OFFSET_C` bit 31 (3D colour) **[M]**;
+- `Z_PITCH_C` bit 16 (Z) **[M]**;
+- texture offset bits 31:30 **[8]**;
 - `CRTC_OFFSET_CNTL` TILE_EN (scanout, not emulated).
+
+**Not checked:** the 3D colour and Z buffers, textures and scanout. They presumably share the layout (the swap looks like the memory
+controller's), but nothing has drawn them on a card yet. The emulation
+still uses the plain row-by-row layout everywhere, for pitches that are
+multiples of 64 only, which keeps 2D, windows and 3D consistent with each
+other but not with the card's raw memory.
 
 ## VGA
 

@@ -386,7 +386,10 @@ leaves garbage such as 0x4EBA0098 in PRIM_TEX_0_OFFSET_C (which looks like a
 system memory address), because it doesn't mipmap **[D]**.
 
 Offset bits 25:0 are the card address (bit 25 set means GART memory). Bits
-31:30 select a tiled layout **[8]**.
+31:30 select a tiled layout **[8]**. The tile layout measured for 2D and the
+SURFACE windows (with its tile-row swap) is in
+[pci-and-apertures.md](pci-and-apertures.md); whether textures use it
+hasn't been checked.
 
 **LOD** is log2 of the larger screen-space footprint, measured on the largest
 level **[A]** (standard). There is no LOD bias.
@@ -573,7 +576,8 @@ in 31:24.
 `Z_OFFSET_C` 0x1C90 is the buffer base.
 
 `Z_PITCH_C` 0x1C94 is the pitch in units of 8 pixels, **including bit 0**
-**[H]**. Bit 16 means a tiled Z buffer.
+**[H]**. Bit 16 means a tiled Z buffer (layout unchecked for 3D; see
+[pci-and-apertures.md](pci-and-apertures.md)).
 
 86Box ignores bit 0 of the pitch **[8]**. That's wrong for the Mac OS X GL
 driver, which uses odd pitches **[D]**. Chess in a window 374 pixels wide gets

@@ -193,7 +193,8 @@ constant colours.
 
 - The CNTL packet brush operands are now in the guide **[S]** (one colour for
   FG_LA mono brushes, a BRUSH_Y_X dword when GMC bit 31 is set), apart from
-  its contradiction over 24 bpp colour brushes. Not yet run on the card.
+  its contradiction over 24 bpp colour brushes (through the registers they
+  take 4 bytes a brush pixel **[H]**). Not yet run on the card.
 - PAINT's bottom-right corner being excluded. The two-corner form, and
   PAINT_MULTI's position and size, are in the guide **[S]**.
 - The TRANS_BITBLT and POLYSCANLINES payloads: see contradictions 13 and 14.
@@ -203,7 +204,6 @@ constant colours.
   starts its pattern at BRUSH_Y_X 20:16 like a register line; neither is
   checked for the packet.
 - Copy direction for CCE BITBLT_MULTI. The microcode chooses on hardware.
-- HOST_BIG_ENDIAN_EN at 24 bpp (8, 16 and 32 bpp are settled, see below).
 - How a CCE HOSTDATA_BLT packet with fewer data dwords than its rectangle
   needs ends: like HOST_DATA_LAST (finished from the 8-dword buffer) or not.
   The guide's layout gives every bitmap its own dword count **[S]**.
@@ -236,6 +236,12 @@ constant colours.
 These are worth characterising on hardware if anyone has the time.
 
 - Tiled scanout (CRTC_OFFSET_CNTL TILE_EN).
+- The card's tile layout (2D and SURFACE windows, measured: the tile-row
+  swap in [pci-and-apertures.md](pci-and-apertures.md)), DST_PITCH bits
+  18:17 (the destination pitch multiplier), SURF_TRANSLATION_DIS and
+  MM_DATA going through the windows. The emulation keeps the plain
+  row-by-row layout for 2D, windows and 3D alike until 3D tiling has been
+  checked on a card, since anything mixing them has to agree.
 - CRTC2, and LVDS/TMDS panel scaling.
 - Dithering (the guide describes an error-diffusion and a table mode
   **[S]**), table fog, LOD bias, VQ/S3TC textures (datatype 0).
@@ -335,11 +341,12 @@ the emulation by replaying the recorded accesses in MAME. The details are in
   - Bottom to top works; right to left is scrambled (undefined).
   - HOST_DATA_LAST finishes a short rectangle from an 8-dword buffer that
     keeps its contents between transfers; it doesn't stop the transfer.
-  - Without HOST_DATA_LAST, data goes in 4-dword units and drawing starts at 8
-    dwords or the rectangle's full count; a partial unit leaves the engine
-    waiting. VRAM access then hangs the bus, and a GUI soft reset recovers
-    it.
-- **24 bpp:** solid fills and colour host data work, pitch in 8-byte units.
+  - Without HOST_DATA_LAST, data goes in 4-dword units (mono starting at 8
+    dwords or the rectangle's full count, colour at once); a partial unit
+    leaves the engine waiting. VRAM access then hangs the bus, and a GUI
+    soft reset recovers it.
+- **24 bpp:** solid fills and colour host data work, pitch in 8-byte units
+  (the rest of 24 bpp: see below).
 
 ## Settled on a real card: Bresenham lines (2026-12-14)
 
@@ -390,6 +397,35 @@ Measured the same way. Details in [2d-engine.md](2d-engine.md) and
   (first block of a row, clipping source scissor, right to left) are
   described in [2d-engine.md](2d-engine.md) and not emulated.
 
+## Settled on a real card: tiling (2026-12-14)
+
+- The tile layout: 64×16-byte tiles, but every other tile row is swapped
+  (XOR 1 or 5 on address bits 10 and 12, set by how far the pitch and the
+  base are aligned), and pitches that aren't multiples of 64 still tile
+  (overlapping). Rule and measurements in
+  [pci-and-apertures.md](pci-and-apertures.md). 2D engine and windows
+  agree; 3D not checked.
+- Was checklist 14: DEFAULT_PITCH bit 16 is the default tile flag, DST_PITCH
+  / SRC_PITCH bit 16 the tile flag, DST_PITCH bits 18:17 a sticky
+  destination pitch multiplier (×2, ×4, ×1). DP_CNTL bits 3/4 do nothing.
+- SURFACE windows: SURF_TRANSLATION_DIS honoured, MM_DATA translated,
+  upper bound exclusive, register bits as in the table.
+
+## Settled on a real card: 24 bpp (2026-12-14)
+
+- The 16-byte pitch rounding applies at 24 bpp; HOST_BIG_ENDIAN_EN does
+  nothing there; blits, lines, line patterns, ROPs, the write mask and host
+  data (colour and mono) work as at other depths; tiles follow the measured
+  layout with 8-byte pitch units.
+- Different, and emulated: colour compare per byte, mono expansion from
+  memory one bit per byte, colour brushes at 4 bytes a brush pixel, brush
+  columns from the rectangle's left edge rounded down to 8. See
+  [2d-engine.md](2d-engine.md), "24 bpp differences".
+- Host data start rule (was checklist 16): colour data draws its 4-dword
+  units at once; mono waits for 8 dwords or all of the rectangle's. Now
+  emulated with the rest of the stall behaviour (units, GUI_STAT busy, the
+  buffer's stored form, the soft reset's loss).
+
 ## Suggested probe checklist
 
 To run on a real Rage 128 GL. Anything marked **[A]** in the other files is
@@ -400,8 +436,9 @@ of the original list), CONFIG_MEMSIZE, the reset values the Open Firmware
 setup reads, and GUI_STAT after that setup (idle, 0x40 free FIFO entries).
 The 2D register readback, fills, ROPs, scissors, write mask, colour compare
 (item 13), brushes (item 6), blits and host data (items 7 and 15) were done
-on 2026-12-09, Bresenham lines, the GMC loads (items 11 and 12) and mono
-expansion from memory on 2026-12-14 (see above).
+on 2026-12-09, Bresenham lines, the GMC loads (items 11 and 12), mono
+expansion from memory, tiling (item 14), 24 bpp and the host data start rule
+(item 16) on 2026-12-14 (see above).
 
 1. What follows the image in the option ROM EEPROM (past 0x12800).
 2. Reset values of every other register in 0x0000–0x01FF and of the PLL
@@ -411,8 +448,7 @@ expansion from memory on 2026-12-14 (see above).
 5. OFFSET_FLIP_CNTL behaviour.
 6. The 3D stipple's BRUSH_Y_X fields and bit order (contradiction 4). The 2D
    brushes are done.
-7. ~~HOST_BIG_ENDIAN_EN at 8/16/24/32 bpp, colour and mono~~: done except
-   24 bpp.
+7. ~~HOST_BIG_ENDIAN_EN at 8/16/24/32 bpp, colour and mono~~: done.
 8. A CCE PAINT vs PAINT_MULTI with known operands, to settle the
    inclusive/exclusive edges.
 9. A textured triangle with known S/T, RHW and filters, read back pixel by
@@ -424,10 +460,12 @@ expansion from memory on 2026-12-14 (see above).
 12. ~~The 3D context copies loading the 2D registers~~: done. Still open:
     whether 2D writes reach the copies (needs a 3D draw).
 13. ~~Colour compare HILITE and CMP_EQ_FLIP~~: done. The GL has neither.
-14. What DEFAULT_PITCH bit 16 and DST_PITCH bits 18:16 do. They read back but
-    aren't documented.
+14. ~~What DEFAULT_PITCH bit 16 and DST_PITCH bits 18:16 do~~: done. Still
+    open: the tile layout of 3D colour, Z and texture surfaces (needs a 3D
+    draw).
 15. ~~Host data~~, ~~Bresenham lines~~, ~~GMC load semantics~~, ~~mono
-    expansion from memory~~: done. Next in the pcipoke plan: tiling, 24 bpp
-    brushes and blits.
-16. Whether a colour host data transfer stopped short of both 8 dwords and
-    its full count draws nothing, as a mono one does (the start rule above).
+    expansion from memory~~, ~~tiling~~, ~~24 bpp~~: done. Next in the
+    pcipoke plan: trapezoids.
+16. ~~Whether a colour host data transfer stopped short of both 8 dwords and
+    its full count draws nothing, as a mono one does~~: done, it doesn't
+    wait (see "Settled: 24 bpp").
