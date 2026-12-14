@@ -32,7 +32,9 @@ GUI_TRIG_OFFSET (CRTC_OFFSET bit 30, "flip pending") and the picture.
 
 Either the 3D stipple reads the origin differently from 2D, or Mac OS 9's Y
 offset has no effect on hardware. The guide's reading suggests the second.
-Probe 1e can check the line use of 20:16 in 2D first. **Test:** a stippled triangle with a
+Probe 1e settled the 2D side **[H]**: on lines 20:16 is the pattern pointer,
+as the guide says (see [2d-engine.md](2d-engine.md)), and lines take the
+row from BRUSH_Y in 12:8. The 3D stipple is still open. **Test:** a stippled triangle with a
 nonzero Y origin in bits 20:16, then in bits 12:8, read back. The stipple bit
 order (see [3d-engine.md](3d-engine.md)) can be checked in the same run. In
 2D, the bit order applies per byte for the 32-pixel brushes.
@@ -57,28 +59,6 @@ revisions 2 and 3.
 One emulation comment says Mac OS 9 writes SETUP_CNTL = 0. Another says it
 sets TEXTURE_ST_DIRECT (bit 9). Re-check the RAVE engine's context emit
 before relying on either.
-
-### 9. GMC bits 28–30: loads or switches
-
-- **Manual [M]:** WR_MSK_DIS "sets" the write masks to 0xFFFFFFFF.
-- **Driver [D]:** Mac OS 9's text highlight sends a GMC with bits 28 and 30
-  set, then writes CLR_CMP_* and DP_WRITE_MASK, and needs them to apply.
-- **Emulation [A]:** writing the GMC loads CLR_CMP_CNTL = 0 and CLR_CMP_MSK =
-  0xFFFFFFFF (bit 28), AUX_SC_CNTL = 0 (bit 29) and DP_WRITE_MASK =
-  0xFFFFFFFF (bit 30). The CLR_CMP_MSK reset is inferred from the highlight
-  sequence alone.
-- **Guide [S]:** bit 28 clears only the two compare function fields; bit 29
-  clears the aux scissor enables; bit 30 sets DP_WRITE_MASK **and**
-  CLR_CMP_MSK to 0xFFFFFFFF. One table calls the bits enable/disable
-  switches, the sample code names them as loads. Mac OS 9 sets bits 28 and
-  30 together, so its output fits either source of the mask reset.
-
-**Test:** set DP_WRITE_MASK, CLR_CMP_CNTL, CLR_CMP_MSK, the compare colours
-and AUX_SC_CNTL to known values, write the GMC with bits 28–30 set, and read
-them all back. Then write a mask after the GMC and check that a fill obeys it.
-Also set each bit **alone**: that separates bit 28's effect on CLR_CMP_MSK
-from bit 30's, and shows whether bit 28 clears all of CLR_CMP_CNTL or only
-its function fields.
 
 ### 10. Z_PITCH_C bit 0
 
@@ -149,15 +129,6 @@ output shows what it sends there.
 
 **Test:** step 2b, a CNTL_PAINT_MULTI with GMC bits 0 and 2 set.
 
-### 18. Mono expansion from the frame buffer
-
-- **Emulation [A]:** a blit with DP_SRC_SOURCE = 2 and SRC_DATATYPE 0 or 1
-  expands a mono bitmap from VRAM.
-- **Guide [S]:** the chip can't expand mono data from the frame buffer, only
-  host data.
-
-**Test:** step 1, a mono blit from a known bit pattern in VRAM.
-
 ### 19. Alpha test encoding
 
 - **86Box [8]** and the guide's 3D chapter **[S]:** 0 never, 1 <, 2 <=,
@@ -226,8 +197,11 @@ constant colours.
 - PAINT's bottom-right corner being excluded. The two-corner form, and
   PAINT_MULTI's position and size, are in the guide **[S]**.
 - The TRANS_BITBLT and POLYSCANLINES payloads: see contradictions 13 and 14.
-- DP_CNTL DST_LAST_PEL deciding whether a polyline's final point is drawn.
-  The point packing is in the guide **[S]**.
+- DP_CNTL DST_LAST_PEL deciding whether a CCE POLYLINE's final point is
+  drawn (it does for register lines **[H]**). The point packing is in the
+  guide **[S]**. The emulation's CCE POLYLINE uses its own Bresenham and
+  starts its pattern at BRUSH_Y_X 20:16 like a register line; neither is
+  checked for the packet.
 - Copy direction for CCE BITBLT_MULTI. The microcode chooses on hardware.
 - HOST_BIG_ENDIAN_EN at 24 bpp (8, 16 and 32 bpp are settled, see below).
 - How a CCE HOSTDATA_BLT packet with fewer data dwords than its rectangle
@@ -236,9 +210,10 @@ constant colours.
 - SCALE_PITCH units, 0x1A20 as the scaler source format, and blending only
   when MISC_3D_STATE_CNTL_REG sets a blend function.
 
-- CLR_CMP_MSK being reset by GMC bit 28 (see contradiction 9).
-- The 3D context copies 0x1C80–0x1C8C loading the 2D registers, and 2D writes
-  not reaching the context copies.
+- 2D writes not reaching the 3D context copies 0x1C80–0x1C8C. The copies are
+  write-only, so a 3D draw has to tell.
+- Where Z_EN and STENCIL_EN are, which GMC bit 27 clear should also clear
+  per the manual.
 
 **3D engine**
 
@@ -277,10 +252,17 @@ These are worth characterising on hardware if anyone has the time.
   **[S]**.
 - 2D brush codes 14 and 15 used directly. The card draws an odd mix of two
   brush formats (see [2d-engine.md](2d-engine.md)). Nothing is known to use it.
+- The defects of mono expansion from memory: the first 16-byte block of a
+  row (SRC_X = 0 or an unaligned row start), a clipping source scissor, and
+  right to left. See [2d-engine.md](2d-engine.md). The guide calls the
+  feature unsupported.
 - Wrong-direction overlapping blits. On the card the result depends on a
   read-ahead race and doesn't always repeat. The emulation copies in strict
   pixel order.
-- The DP_CNTL trapezoid, polyline and anti-aliasing bits.
+- The DP_CNTL trapezoid and anti-aliasing bits. (DST_LAST_PEL, BRES_SIGN
+  and POLY_LINE are emulated for register lines.)
+- Register lines with ERR/INC/DEC outside a Bresenham set-up (a positive
+  starting ERR, a positive DEC, all three zero). Measured, no rule found.
 - Scaler blocks: source tiling, the source start phase when filtering, YUV
   sources.
 - WAIT_UNTIL actually stalling.
@@ -359,6 +341,55 @@ the emulation by replaying the recorded accesses in MAME. The details are in
     it.
 - **24 bpp:** solid fills and colour host data work, pitch in 8-byte units.
 
+## Settled on a real card: Bresenham lines (2026-12-14)
+
+Measured the same way. Details in [2d-engine.md](2d-engine.md), tagged
+**[H]**.
+
+- **Register widths:** ERR/INC/DEC 20 bits, LNTH 14 bits, LNTH_SUB 18 bits
+  (14.4, loading LNTH with its whole part), BRUSH_Y_X 4:0, 12:8 and 20:16,
+  BRUSH_SCALE 15:0.
+- **A plain GMC write sets DP_CNTL bits 0, 1 and 15.**
+- **The walk:** the textbook step rule with ATI's set-up; a zero error steps,
+  except with BRES_SIGN on X-major lines going down and Y-major lines going
+  right, which makes a line and its reverse identical.
+- **Registers after a line:** DST at the next position; DST_BRES_ERR one INC
+  ahead of the error. LNTH 0x2000–0x3FFF draws nothing.
+- **DST_LAST_PEL** adds a pixel at the end position.
+- **S on a line** is the memory pixel at SRC_X/SRC_Y.
+- **Line patterns:** every brush is read along the line from the pointer in
+  BRUSH_Y_X 20:16, with the row from BRUSH_Y. The pointer reloads from BRUSH_X
+  afterwards, or with POLY_LINE carries on for the mono pointer brushes.
+  BRUSH_SCALE does nothing in 2D.
+
+## Settled on a real card: GMC loads and scissors (2026-12-14)
+
+Measured the same way. Details in [2d-engine.md](2d-engine.md) and
+[3d-engine.md](3d-engine.md), tagged **[H]**.
+
+- **GMC bits 28–30 (was contradiction 9):** loads at the write, never
+  switches. Bit 28 clears all of CLR_CMP_CNTL; bit 29 clears the aux scissor
+  enable bits only; bit 30 sets DP_WRITE_MASK and CLR_CMP_MSK. Writes after
+  the GMC apply.
+- **GMC bit 27 clear** clears SCALE_3D_FN.
+- **GMC bits 0–3** load the defaults at the write; the default scissor loads
+  all 14 bits.
+- **The 3D context copies 0x1C80–0x1C8C** load their 2D twins with every side
+  effect, DP_CNTL bits included, whatever SCALE_3D_FN is. They read 0.
+- **Scissor edges** (main, source, default and aux) are 14-bit signed.
+- **Aux scissors:** OR and NAND rectangles as described, edges inclusive,
+  rectangle registers 14 bits.
+- **Readback:** MISC_3D_STATE_CNTL_REG keeps 0xC7FF73FF, Z_STEN_CNTL_C
+  0x07777076.
+
+## Settled on a real card: mono expansion from memory (2026-12-14)
+
+- **Was contradiction 18:** the card expands mono data from VRAM, against
+  the guide. A source row is SRC_PITCH bytes rounded down to 16, pixel *x*
+  is bit SRC_X + *x*, LSB first whatever BYTE_PIX_ORDER says. The defects
+  (first block of a row, clipping source scissor, right to left) are
+  described in [2d-engine.md](2d-engine.md) and not emulated.
+
 ## Suggested probe checklist
 
 To run on a real Rage 128 GL. Anything marked **[A]** in the other files is
@@ -369,7 +400,8 @@ of the original list), CONFIG_MEMSIZE, the reset values the Open Firmware
 setup reads, and GUI_STAT after that setup (idle, 0x40 free FIFO entries).
 The 2D register readback, fills, ROPs, scissors, write mask, colour compare
 (item 13), brushes (item 6), blits and host data (items 7 and 15) were done
-on 2026-12-09 (see above).
+on 2026-12-09, Bresenham lines, the GMC loads (items 11 and 12) and mono
+expansion from memory on 2026-12-14 (see above).
 
 1. What follows the image in the option ROM EEPROM (past 0x12800).
 2. Reset values of every other register in 0x0000–0x01FF and of the PLL
@@ -388,15 +420,14 @@ on 2026-12-09 (see above).
    CI4 nibble order.
 10. Write 3D context registers with SCALE_3D_FN = 0 and read them back, to see
     which are protected.
-11. GMC bits 28–30: which registers they load, and whether writes after the
-    GMC apply (contradiction 9).
-12. Write DST_PITCH_OFFSET_C / DP_GUI_MASTER_CNTL_C / SC_*_C and read the 2D
-    registers back, and the reverse.
+11. ~~GMC bits 28–30~~: done (see above).
+12. ~~The 3D context copies loading the 2D registers~~: done. Still open:
+    whether 2D writes reach the copies (needs a 3D draw).
 13. ~~Colour compare HILITE and CMP_EQ_FLIP~~: done. The GL has neither.
 14. What DEFAULT_PITCH bit 16 and DST_PITCH bits 18:16 do. They read back but
     aren't documented.
-15. ~~Host data~~: done. Next in the pcipoke plan: Bresenham lines (last
-    pixel, line patterns, BRUSH_SCALE), then GMC load semantics (item 11),
-    mono expansion from memory, 24 bpp brushes and blits.
+15. ~~Host data~~, ~~Bresenham lines~~, ~~GMC load semantics~~, ~~mono
+    expansion from memory~~: done. Next in the pcipoke plan: tiling, 24 bpp
+    brushes and blits.
 16. Whether a colour host data transfer stopped short of both 8 dwords and
     its full count draws nothing, as a mono one does (the start rule above).

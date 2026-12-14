@@ -137,8 +137,8 @@ DP_DATATYPE and DP_MIX, plus "load default" controls.
 |-------|-----------------------|-------------------------------------------------------------------|
 | 0     | SRC_PITCH_OFFSET_CNTL | 0 = load SRC offset/pitch from DEFAULT_OFFSET/DEFAULT_PITCH       |
 | 1     | DST_PITCH_OFFSET_CNTL | 0 = load DST offset/pitch from defaults                           |
-| 2     | SRC_CLIPPING          | 0 = source scissor = DEFAULT_SC_BOTTOM_RIGHT                      |
-| 3     | DST_CLIPPING          | 0 = destination scissor = (0,0)–DEFAULT_SC_BOTTOM_RIGHT           |
+| 2     | SRC_CLIPPING          | 0 = source scissor = DEFAULT_SC_BOTTOM_RIGHT (all 14 bits) **[H]** |
+| 3     | DST_CLIPPING          | 0 = destination scissor = (0,0)–DEFAULT_SC_BOTTOM_RIGHT **[H]**   |
 | 7:4   | BRUSH_DATATYPE        | → DP_DATATYPE 11:8                                                |
 | 11:8  | DST_DATATYPE          | → DP_DATATYPE 3:0                                                 |
 | 13:12 | SRC_DATATYPE          | → DP_DATATYPE 17:16                                               |
@@ -146,10 +146,10 @@ DP_DATATYPE and DP_MIX, plus "load default" controls.
 | 15    | CONVERSION_TEMP       | → DP_DATATYPE 31 **[H]**                                          |
 | 23:16 | ROP3                  | → DP_MIX 23:16                                                    |
 | 26:24 | DP_SRC_SOURCE         | → DP_MIX 10:8                                                     |
-| 27    | GMC_3D_FCN_EN         | 0 clears SCALE_3D_FCN, Z_EN and STENCIL_EN                        |
-| 28    | CLR_CMP_CNTL_DIS      | 1 loads CLR_CMP_CNTL = 0 and CLR_CMP_MSK = 0xFFFFFFFF (see below) |
-| 29    | AUX_CLIP_DIS          | 1 loads AUX_SC_CNTL = 0 (see below)                               |
-| 30    | WR_MSK_DIS            | 1 loads DP_WRITE_MASK = 0xFFFFFFFF **[M]** (see below)            |
+| 27    | GMC_3D_FCN_EN         | 0 clears SCALE_3D_FN **[H]** (and Z_EN, STENCIL_EN **[M]**)       |
+| 28    | CLR_CMP_CNTL_DIS      | 1 loads CLR_CMP_CNTL = 0 **[H]** (see below)                      |
+| 29    | AUX_CLIP_DIS          | 1 clears the AUX_SC_CNTL enable bits **[H]** (see below)          |
+| 30    | WR_MSK_DIS            | 1 loads DP_WRITE_MASK and CLR_CMP_MSK = 0xFFFFFFFF **[H]**        |
 | 31    | LD_BRUSH_Y_X          | A BRUSH_Y_X dword is present in the PM4 packet. Reads 0 **[H]**   |
 
 The mapping into DP_DATATYPE / DP_MIX bit positions is the one in
@@ -160,50 +160,45 @@ r128_reg.h **[D]**, and the card does it that way in both directions **[H]**:
 - Reading the GMC rebuilds bits 26:4 from DP_DATATYPE and DP_MIX. Bits 3:0
   and 30:27 read as last written, and bit 31 reads 0.
 
-A GMC write reloads the defaults *at the time of the write* **[A]**.
+A GMC write reloads the defaults *at the time of the write* **[H]**: changing
+DEFAULT_OFFSET, DEFAULT_PITCH or DEFAULT_SC_BOTTOM_RIGHT afterwards doesn't
+move the next fill or blit.
 
-### Bits 28–30 are loads, not switches
+### Bits 27–30 are loads, not switches **[H]**
 
 The "_DIS" bits act like bits 0–3: writing the GMC with one set loads the
 "off" value into the corresponding register, and register writes **after**
 the GMC still take effect. They don't switch the write mask, the colour
-compare or the aux scissors off for the operations that follow.
+compare or the aux scissors off for the operations that follow. Measured one
+bit at a time and in every combination:
 
-- The manual words WR_MSK_DIS as *setting* the write masks to 0xFFFFFFFF, and
-  GMC_3D_FCN_EN as *clearing* other registers **[M]**. That reads as a load.
-- Mac OS 9 depends on it **[D]**. The ATI Graphics Accelerator highlights the
-  text of an icon name being edited with four fills. Each sends a GMC with
-  bits 28 and 30 set, then the write mask and colour compare state it draws
-  with, in the same indirect buffer. With the bits treated as switches for
-  the whole operation, the fills paint the box solid and the text disappears.
-  See [mac-drivers.md](mac-drivers.md).
-- That sequence only swaps the two colours if bit 28 also resets the compare
-  mask (CLR_CMP_MSK) to 0xFFFFFFFF **[A]**. With the reset, the name comes
-  out the way the Finder shows a selected name: black text on the highlight
-  colour.
+- **Bit 28** sets CLR_CMP_CNTL to 0, every field (CLR_CMP_SRC included). It
+  doesn't touch CLR_CMP_MSK or the compare colours.
+- **Bit 29** clears the AUX_SC_CNTL enable bits (0, 2 and 4). The mode bits
+  and the rectangles stay.
+- **Bit 30** sets **both** DP_WRITE_MASK and CLR_CMP_MSK to 0xFFFFFFFF.
+- **Bit 27 clear** (GMC_3D_FCN_EN = 0) clears MISC_3D_STATE_CNTL_REG
+  SCALE_3D_FN (bits 9:8), so every 2D GMC write leaves 3D switched off.
+  Z_STEN_CNTL_C doesn't change; where Z_EN and STENCIL_EN live isn't known.
 
-The software development guide **[S]** describes the bits differently:
-
-- bit 28 clears only the two compare *functions* (CLR_CMP_FCN_SRC and
-  CLR_CMP_FCN_DST);
-- bit 29 clears the AUXn_SC_ENB enable bits;
-- bit 30 sets **both** DP_WRITE_MASK and CLR_CMP_MSK to 0xFFFFFFFF.
-
-The guide also calls bits 28–30 switches that "enable or disable" each
-feature in one place, while its sample code names them as loads ("clear",
-"set"). In its reading, the compare mask reset comes from bit 30 rather than
-bit 28. Mac OS 9's highlight sets both bits, so it can't tell the two readings
-apart. Probe 1f on the card decides it (see open question 9).
-
-Whether bit 28 also resets the compare colours, and whether bit 29 resets the
-aux scissor rectangles themselves, isn't known.
+The guide **[S]** got bits 29 and 30 right (it said bit 28 clears only the
+compare function fields). The emulation once reset the compare mask from bit
+28. Mac OS 9 depends on the load behaviour **[D]**. The ATI Graphics
+Accelerator highlights the text of an icon name being edited with four
+fills. Each sends a GMC with bits 28 and 30 set, then the write mask and
+colour compare state it draws with, in the same indirect buffer. The mask
+reset that makes the name come out as the Finder shows it (black text on the
+highlight colour) comes from bit 30. See [mac-drivers.md](mac-drivers.md).
 
 ### The 3D context copies load the 2D state
 
 Writing DST_PITCH_OFFSET_C (0x1C80), DP_GUI_MASTER_CNTL_C (0x1C84),
 SC_TOP_LEFT_C (0x1C88) or SC_BOTTOM_RIGHT_C (0x1C8C) also loads the 2D
-engine's DST_PITCH_OFFSET, GMC (with its load side effects), SC_TOP_LEFT or
-SC_BOTTOM_RIGHT **[D]**.
+engine's DST_PITCH_OFFSET, GMC, SC_TOP_LEFT or SC_BOTTOM_RIGHT **[D] [H]**,
+with every side effect of a plain write: the GMC copy does the bit 0–3 and
+27–30 loads and sets DP_CNTL bits 0, 1 and 15. It works the same with
+SCALE_3D_FN 0 or 2: the 3D register protection doesn't cover these four.
+All four are write-only; they read 0 **[H]**.
 
 The Mac OS X accelerator sets up all of its 2D work through these four
 registers and never writes DP_GUI_MASTER_CNTL itself (it soft-resets the GUI
@@ -212,14 +207,15 @@ destination datatype 0, and the screen stays at the boot grey while the OS
 runs underneath.
 
 Whether 2D writes reach the context copies (the other direction) isn't known
-**[A]**. The emulation doesn't do that, which leaves the Mac OS 9 3D path,
-checked against real hardware, unchanged.
+**[A]**: the copies can't be read back, so it takes a 3D draw to find out. The
+emulation doesn't do that, which leaves the Mac OS 9 3D path, checked against
+real hardware, unchanged.
 
 | Register                         | Notes                                                                                      |
 |----------------------------------|--------------------------------------------------------------------------------------------|
 | `DEFAULT_OFFSET` 0x16E0          | Bytes. Keeps bits 25:4 only, so 0x8004 draws at 0x8000 **[H]**                             |
 | `DEFAULT_PITCH` 0x16E4           | 10 bits, units of 8 pixels. Bit 16 also reads back; its meaning is unknown **[H]**         |
-| `DEFAULT_SC_BOTTOM_RIGHT` 0x16E8 | Right in 13:0, bottom in 29:16 (14 bits each read back **[H]**). Reset 0x1FFF_1FFF **[A]**; ATI's engine set-up writes that value **[S]** |
+| `DEFAULT_SC_BOTTOM_RIGHT` 0x16E8 | Right in 13:0, bottom in 29:16 (14 bits each read back **[H]**, loaded whole by the GMC, 14-bit signed like every scissor edge **[H]**). Reset 0x1FFF_1FFF **[A]**; ATI's engine set-up writes that value **[S]** |
 
 ### Destination datatypes **[M]**
 
@@ -262,6 +258,9 @@ little-endian pixels **[H]**. 24 bpp brushes and blits haven't been tried.
 These are as in r128_reg.h **[D]**, and as in the guide's packet chapter, which
 calls 2 reserved **[S]**. The guide's engine set-up table gives 2 as colour
 instead; it contradicts itself.
+
+Mono data can come from host data or from memory. For a memory source, see
+"Mono expansion from memory" under Rectangles and blits.
 
 ### DP_SRC_SOURCE **[M]**
 
@@ -349,8 +348,13 @@ last row for host data), which is wrong.
 | 18 | DP_POLY_EDGE |
 | 22:19, 27:23, 31:28 | ANTI_ALIAS_INV_DMAJOR, ANTI_ALIAS_SHIFT, ANTI_ALIAS_SLOPE |
 
-The emulation uses bits 0–2 and 5 only. The trapezoid, polyline and
-anti-aliasing bits aren't modelled.
+The emulation uses bits 0–2, and for lines 5 (DST_LAST_PEL), 8 (BRES_SIGN)
+and 15 (POLY_LINE) (see Bresenham lines). The trapezoid and anti-aliasing
+bits aren't modelled.
+
+A DP_GUI_MASTER_CNTL write, or one to DP_GUI_MASTER_CNTL_C, sets bits 0, 1
+and 15: both directions forwards, and POLY_LINE **[H]**. A reverse-direction
+copy or a line therefore writes DP_CNTL after the GMC.
 
 On the Rage 128 GL only bits 8:0, 15, 16 and 17 read back **[H]**. Bit 18 and
 the anti-aliasing fields don't, so they may be Rage 128 Pro additions.
@@ -376,6 +380,12 @@ Overlapping screen-to-screen copies need the directions chosen by the driver
 All the edges are inclusive, both for the main scissor (GMC DST_CLIPPING set)
 and for the default scissor (DEFAULT_SC_BOTTOM_RIGHT) **[H]**.
 
+Every scissor edge, main, source, default and aux, is a **14-bit signed**
+value **[H]**: 0x2000–0x3FFF are negative, so a right or bottom edge of 0x3FFF
+(−1) clips everything, and a left edge of 0x3FF0 (−16) clips nothing. Only the
+low 14 bits of each edge read back. 0x1FFF is the largest positive edge,
+which is why the default scissor resets to it.
+
 Negative coordinates are never drawn **[A]**.
 
 The source scissor works like the destination scissor, applied to the source
@@ -397,8 +407,17 @@ Three extra rectangles: AUX1 at 0x1664, AUX2 at 0x1674, AUX3 at 0x1684. Each
 has LEFT, RIGHT, TOP and BOTTOM in consecutive dwords.
 
 In AUX_SC_CNTL, rectangle *i* has an enable bit at 2·*i* and a mode bit at
-2·*i*+1. Only bits 5:0 read back **[H]**. Mode 0 is OR: the pixel must be
-inside at least one OR rectangle. Mode 1 is NAND: the pixel must be outside it. GMC bit 29 turns them all off.
+2·*i*+1. Only bits 5:0 read back **[H]**. Measured with fills **[H]**:
+
+- **Mode 0 (OR):** the pixel must be inside at least one enabled OR
+  rectangle.
+- **Mode 1 (NAND):** the pixel must be outside every enabled NAND rectangle.
+- Both apply on top of the main scissor. The edges are inclusive, and a
+  rectangle with LEFT > RIGHT holds nothing.
+- The rectangle registers keep 14 bits each, signed like every scissor edge.
+- GMC bit 29 clears the three enable bits and leaves the modes and the
+  rectangles alone.
+
 The Linux DRM uses them for cliprects **[D]**.
 
 ## Brushes (patterns)
@@ -407,8 +426,8 @@ The Linux DRM uses them for cliprects **[D]**.
 |----------|-------|
 | `DP_BRUSH_FRGD_CLR` 0x147C, `DP_BRUSH_BKGD_CLR` 0x1478 | Brush colours |
 | `BRUSH_DATA0–63` 0x1480–0x157C | Pattern data **[M]** |
-| `BRUSH_Y_X` 0x1474 | Pattern origin **[M]** |
-| `BRUSH_SCALE` 0x1470 | Pixels per BRUSH_X step in 7:0 (3D lines only, 0 = 256); start in 15:8 **[M]** |
+| `BRUSH_Y_X` 0x1474 | Pattern origin **[M]**. Bits 4:0, 12:8 and 20:16 read back **[H]** |
+| `BRUSH_SCALE` 0x1470 | Pixels per BRUSH_X step in 7:0 (3D lines only, 0 = 256); start in 15:8 **[M]**. Bits 15:0 read back; no effect on 2D lines **[H]** |
 
 ### Brush types (GMC 7:4)
 
@@ -439,12 +458,11 @@ Measured with PATCOPY fills, at 32 bpp (8×8 mono also at 8 bpp, colour
 brushes in every depth). The Mac OS 9 and NT drivers' output fits it.
 
 - **Origin:** BRUSH_Y_X holds X in bits 4:0 and Y in bits 12:8. Bits 20:16
-  are ignored by 2D patterns. The guide **[S]** says what they are for: the
-  starting value of the BRUSH_X pointer for *lines*. At the end of a line it
-  is reloaded from BRUSH_X, or with DP_CNTL POLY_LINE set from the running
-  pattern pointer, so a polyline's pattern carries on across segments. The pattern is aligned to the **screen**, not
-  the rectangle: pixel (*x*, *y*) uses pattern column *x* + BRUSH_X and row
-  *y* + BRUSH_Y, wrapped to the brush size.
+  are ignored by rectangles; they are the line pattern pointer (see
+  Bresenham lines) **[S] [H]**. For rectangles the pattern is aligned to the
+  **screen**, not the rectangle: pixel (*x*, *y*) uses pattern column *x* +
+  BRUSH_X and row *y* + BRUSH_Y, wrapped to the brush size. Lines read every
+  brush along the line instead.
 - **8×8 mono:** 8 bytes in BRUSH_DATA0–1, one byte per row. Row *r* is byte
   (*r* & 3) of dword *r* >> 2. Bit order within each byte follows
   BYTE_PIX_ORDER (MSB first by default).
@@ -455,8 +473,7 @@ brushes in every depth). The Mac OS 9 and NT drivers' output fits it.
   BRUSH_DATA*r* for row *r* of 32×32). Pixel *i* of a row is in byte *i* >> 3
   of the dword, and **the bit order applies per byte**: MSB first takes bit 7
   − (*i* & 7) of that byte, LSB first takes bit *i* & 7. So MSB first, the
-  leftmost pixel is dword bit 7, not bit 31. For 32×1, lines index by
-  position along the line rather than by X **[A]**.
+  leftmost pixel is dword bit 7, not bit 31.
 - **Colour brushes:** packed pixels at the destination depth, little-endian
   through BRUSH_DATA. 8×8 takes pixel *row* × 8 + *column*, 8×1 pixel
   *column*, and 1×8 pixel *row*.
@@ -594,6 +611,40 @@ snapshot of the source, like strict pixel order, or like neither:
 
 An emulator can do anything there.
 
+### Mono expansion from memory **[H]**
+
+A blit with a mono source datatype (0 or 1) and DP_SRC_SOURCE = memory
+expands a 1 bpp bitmap from VRAM through the source colours. The guide **[S]**
+says the chip can't do this, only from host data; the card does, with
+defects that make the guide's advice sound. Measured with forward blits at
+8, 16 and 32 bpp:
+
+- **Addressing:** source row *r* starts at SRC_OFFSET + *r* × SRC_PITCH
+  bytes. SRC_PITCH counts bytes here (8 pixels per unit at 1 bpp) and is
+  rounded down to a multiple of 16, like every pitch, so pitches 1–15 repeat
+  the first row. Pixel *x* of a row is bit SRC_X + *x* counted from the row
+  start.
+- **Bit order:** LSB first in each byte, always. BYTE_PIX_ORDER is ignored for
+  a memory source (it applies to host data).
+- **Colours and ROP:** as for host data. Datatype 0 draws clear bits in
+  DP_SRC_BKGD_CLR, datatype 1 leaves them alone, and the colour goes through
+  the ROP as S. A ROP without S is a plain fill.
+
+The defects, none of them emulated:
+
+- **The first block of a row.** If a row continues past its first aligned
+  16-byte destination block, and SRC_X is 0 or the row doesn't start on a
+  16-byte boundary, that block gets only its last byte. That byte has the
+  right value. The rest of the block is left alone; later blocks are right.
+  At 8 bpp the last two bytes survive when only one of the two conditions
+  holds, and one when both do (three samples). SRC_X from 1 to 128 on an
+  aligned row, and rows that fit in one block, come out right.
+- **The source scissor.** A source scissor that clips the row garbles it:
+  every block before the last one inside the clip gets only its first byte
+  or two, and that last block is partly wrong. A scissor that clips nothing
+  only shows the first-block defect.
+- **Right to left** scrambles the row, as it does for host data.
+
 ### Host data **[H]**
 
 All of this was measured with direct register writes on the real card: 8, 15,
@@ -667,22 +718,76 @@ the data the rectangle needs, or ends with HOST_DATA_LAST):
 
 | Register | Notes |
 |----------|-------|
-| `DST_BRES_ERR` 0x1628, `DST_BRES_INC` 0x162C, `DST_BRES_DEC` 0x1630 | 18-bit signed |
-| `DST_BRES_LNTH` 0x1634 (or `_SUB` 0x1638) | Length; writing it draws the line |
-| `DP_CNTL_XDIR_YDIR_YMAJOR` 0x16D0 | X direction in bit 31, Y direction in bit 15, Y major in bit 2 **[S]/[8]** (the address is from 86Box) |
+| `DST_BRES_ERR` 0x1628, `DST_BRES_INC` 0x162C, `DST_BRES_DEC` 0x1630 | 20-bit signed: bits 19:0 read back **[H]** |
+| `DST_BRES_LNTH` 0x1634 | Length in pixels, bits 13:0 **[H]**. Writing it draws the line |
+| `DST_BRES_LNTH_SUB` 0x1638 | Length in 1/16 pixel, bits 17:0 (14.4). Writing it loads DST_BRES_LNTH with the whole part and draws the line **[H]** |
+| `DP_CNTL_XDIR_YDIR_YMAJOR` 0x16D0 | X direction in bit 31, Y direction in bit 15, Y major in bit 2 **[S]/[8]** (the address is from 86Box). A view of DP_CNTL bits 0–2 in both directions; only those three bits read back **[H]** |
 
 The line starts at DST_X/Y, with direction and major axis from DP_CNTL.
 
 ATI's PIO line code **[S]** writes DST_Y_X, then DP_CNTL_XDIR_YDIR_YMAJOR, then
 ERR = −major, INC = 2·minor, DEC = −2·major, and last LNTH = major + 1, so the
 length counts both end points. It draws patterned lines the same way with a
-line brush and ROP PATCOPY. ATI's engine set-up clears ERR, INC and DEC. The
-step rule below and which way a zero error goes haven't been measured (probe
-1e).
+line brush and ROP PATCOPY. ATI's engine set-up clears ERR, INC and DEC.
 
-At each step: plot, step the major axis, add INC to the error. When the error
-is ≥ 0, step the minor axis and add DEC **[A]** (standard). Afterwards DST_X/Y
-and DST_BRES_ERR are left at the end point.
+### The walk **[H]**
+
+Measured with direct register writes in the pcipoke rig, and checked against
+the emulation by replaying the recorded accesses in MAME.
+
+- **Each pixel:** plot, step the major axis, add INC. If the error is now
+  positive, or zero (see below), step the minor axis and add DEC. With
+  ATI's set-up this draws the textbook line: all eight octants, at 8, 15, 16
+  and 32 bpp.
+- **A zero error** steps the minor axis, except with DP_CNTL BRES_SIGN set on
+  X-major lines going down and Y-major lines going right. With BRES_SIGN set
+  a line and its reverse cover the same pixels; with it clear they differ
+  wherever the error hits zero. The manual's two cases in which a zero error
+  "counts as positive" (X-major with DST_Y_DIR 0, Y-major with DST_X_DIR 0)
+  are the octants that keep stepping.
+- **Length:** LNTH pixels. LNTH 0x2000–0x3FFF draws nothing and leaves DST_X
+  and DST_Y alone, as if bit 13 were a sign.
+- **Afterwards** DST_X/DST_Y are one step past the last pixel, minor step
+  included. DST_BRES_ERR holds the error then **plus INC**: the card adds INC
+  once before the first pixel and tests the sum, so the register runs one
+  INC ahead. INC and DEC are unchanged.
+- **DST_LAST_PEL** draws one more pixel at that end position. DST doesn't
+  move any further. LNTH 0 with DST_LAST_PEL draws a single pixel.
+- **The pixel** goes through the scissors, colour compare, ROP3 and write
+  mask as for fills. A ROP that uses S reads the memory source pixel at
+  SRC_X/SRC_Y (DP_SRC_SOURCE = memory), the same pixel for the whole line.
+
+Values ATI's set-up never writes behave in ways no simple rule above
+reproduces, and no driver is known to write them, so the emulation doesn't
+model them:
+- a positive starting ERR moves the first pixel along the minor axis;
+- a positive DEC keeps stepping the minor axis until the 20-bit error wraps,
+  so the line runs off;
+- ERR = INC = DEC = 0 never steps the minor axis.
+
+### Line patterns **[H]**
+
+Lines read **every** brush along the line, never by screen position:
+
+- **Column:** a pointer that starts at BRUSH_Y_X bits 20:16 and counts one per
+  pixel. 8-pixel brushes (0–3, 10, 11) take it mod 8, 32-pixel brushes (6–9)
+  mod 32. The DST_LAST_PEL pixel takes position LNTH.
+- **Row:** BRUSH_Y (bits 12:8) alone. A 1×8 brush (4, 5, 12) therefore draws
+  one constant bit or colour along a line.
+- Bit order and the data layout are as for rectangles, and the solid brush
+  is the foreground colour.
+- BRUSH_SCALE has no effect.
+- **After a line,** bits 20:16 are reloaded from BRUSH_X (bits 4:0). With
+  DP_CNTL POLY_LINE set, codes 0–3 keep the running pointer mod 8 and codes
+  6–9 mod 32, the DST_LAST_PEL pixel included, so the next line's pattern
+  carries on. Codes 4, 10, 11, 12 and 13 leave bits 20:16 at 0 (5 not
+  checked).
+- A plain GMC write sets POLY_LINE (see DP_CNTL), so a driver wanting each
+  line's pattern to start afresh clears it with a DP_CNTL write.
+
+86Box **[8]** reads only codes 2/3, 6/7 and 11 along lines and draws the
+others solid, tests the error before adding INC (so ATI's set-up ends one
+minor step short), and leaves DST_X/DST_Y and DST_BRES_ERR unchanged.
 
 ## Scaler registers (direct, non-CCE)
 

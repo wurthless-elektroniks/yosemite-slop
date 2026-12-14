@@ -61,8 +61,11 @@ See [2d-engine.md](2d-engine.md).
 
 > **Write protection [M]:** MISC_3D_STATE_CNTL_REG SCALE_3D_FN (bits 9:8) is 0
 > at reset. While it's 0, many 3D, scaler and setup registers are **not
-> writable**. GMC_3D_FCN_EN (DP_GUI_MASTER_CNTL bit 27) clear also forces
-> SCALE_3D_FN, Z_EN and STENCIL_EN off. The emulation doesn't model this yet.
+> writable**. It doesn't cover 0x1C80–0x1C8C **[H]**. GMC_3D_FCN_EN
+> (DP_GUI_MASTER_CNTL bit 27) clear also forces SCALE_3D_FN off **[H]** (and
+> Z_EN and STENCIL_EN **[M]**), so every 2D GMC write switches 3D off until
+> the driver writes SCALE_3D_FN again. The emulation clears SCALE_3D_FN but
+> models no protection.
 > Drivers that work on hardware will have set SCALE_3D_FN = 2 before loading
 > 3D state.
 
@@ -89,11 +92,13 @@ The order the RAVE engine emits a full context in:
 
 ## MISC_3D_STATE_CNTL_REG 0x1CA0
 
+On the GL only the bits in 0xC7FF73FF read back **[H]**.
+
 | Bits | Field | Source |
 |------|-------|--------|
 | 7:0 | REF_ALPHA (alpha test reference) | [M] |
 | 9:8 | SCALE_3D_FN: 0 none, 1 scaling, 2 texture/shading | [M] |
-| 10 | SCALE_PIX_REP: replicate instead of filter, for the scaler | [M] |
+| 10 | SCALE_PIX_REP: replicate instead of filter, for the scaler. Doesn't read back on the GL | [M] [H] |
 | 13:12 | ALPHA_COMB_FCN: 0 add and clamp, 1 add without clamping (wraps), 2 src − dst and clamp, 3 src − dst without clamping **[S]**. The emulation treats bit 13 as "subtract" (src − dst) and always clamps | [M] / [S] / [A] |
 | 14 | FOG_TABLE_EN (table fog, not emulated) | [M] |
 | 19:16 | ALPHA_BLND_SRC | [M] |
@@ -537,6 +542,8 @@ override **[8]**.
 ## Depth and stencil **[8]/[A]**
 
 ### Z_STEN_CNTL_C 0x1C98
+
+On the GL only the bits in 0x07777076 read back **[H]**: bit 0 doesn't.
 
 | Bits | Field |
 |------|-------|

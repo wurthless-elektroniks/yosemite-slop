@@ -121,9 +121,11 @@ All of its drawing goes through CCE packets via the resource manager.
   | 3 | 0x400 | 0x00CC_CCFF | not written | 0x00FF_FFFF | 0x00FF_FFFF | Untagged highlight becomes white |
   | 4 | 0x400 | 0x80CC_CCFF | not written | 0x00CC_CCFF | not written (GMC bit 30 clear) | Tagged pixels get the highlight RGB |
 
-  "Not written" means the value the GMC write loaded. Black text matches none
-  of the compares. The sequence only works if GMC bits 28 and 30 are loads,
-  not switches, and if bit 28 also resets the compare mask. See
+  "Not written" means the value the GMC write loaded, or for fill 4's write
+  mask and compare mask (GMC bit 30 clear), what fill 3 left. Black text
+  matches none of the compares. The sequence only works because GMC bits 28
+  and 30 are loads, not switches, and bit 30 also resets the compare mask to
+  0xFFFFFFFF (fill 3), as a real card does **[H]**. See
   [2d-engine.md](2d-engine.md).
 - **8×8 mono brush paints** show the CNTL header brush layout: BG then FG for
   an FG_BG brush, FG only for FG_LA, then the pattern, then BRUSH_Y_X if GMC
