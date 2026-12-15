@@ -164,6 +164,32 @@ constant colours.
 
 **Test:** 3D probes, draw with Z_PIX_WIDTH 2 and read the Z buffer back.
 
+### 23. Table fog: power-on contents, readback, Z to index
+
+The driver uploads the table (see "Table fog" in
+[3d-engine.md](3d-engine.md)); the open part is what the chip does with it.
+
+- ~~**Power-on contents and readback.**~~ Settled on the card (see "Table
+  fog" in [3d-engine.md](3d-engine.md)): the table reads back through
+  FOG_TABLE_DATA, reads don't move the index, SCALE_3D_FN = 0 blocks writes
+  (and garbles reads), and the power-on contents look like uninitialised RAM.
+  86Box fills the table with 0xFF at reset and has no read path **[8]**,
+  harmless since drivers load all 256 entries first. A PCI reset leaves the
+  table alone; a cold power-up gives nearly but not exactly the same
+  garbage each time (SRAM power-up state), so the contents are undefined.
+- **Z to index.** The guide only says the interpolated Z indexes the table
+  **[S]**. 86Box takes Z × 255 (Z clamped to 0–1.0), so 1.0 lands exactly on
+  entry 255, and blends neighbouring entries by the fraction **[8]/[A]**. A
+  plain lookup on the top 8 bits of Z (Z × 256), with no blend, is just as
+  plausible. Also open: whether the Z is taken before or after it is
+  quantised to the Z buffer's depth, and whether it is clamped.
+
+**Test:** the readback part is done (pcipoke `rage128_3d_fog.py`). With
+the 3D probes: a Z ramp across a
+flat-shaded triangle over a table with a few sharp steps, fog colour
+black and the pixel white, read back per pixel. Step positions give the
+index mapping; ramps or hard edges between them settle blend vs lookup.
+
 ## Assumptions with no source beyond "the drivers work"
 
 **PCI, bus mastering and the CCE**
@@ -244,17 +270,27 @@ These are worth characterising on hardware if anyone has the time.
   checked on a card, since anything mixing them has to agree.
 - CRTC2, and LVDS/TMDS panel scaling.
 - Dithering (the guide describes an error-diffusion and a table mode
-  **[S]**), table fog, LOD bias, VQ/S3TC textures (datatype 0).
+  **[S]**), table fog (contradiction 23), LOD bias, VQ/S3TC textures (datatype 0).
 - The direct (non-CCE) setup engine. The Windows NT GDI GradientFill path
-  programs RED_X_INC … ALPHA_START (0x1A40–0x1A6C) and a trigger that hasn't
-  been decoded.
-- Trapezoid and small-text GUI primitives, and the NEXT_CHAR packet. The
-  guide documents the SMALL_TEXT (0x93) and NEXT_CHAR (0x19) packet layouts
-  **[S]**; 86Box implements both **[8]**. Neither describes trapezoids. The
-  Rage 128 Pro guide only notes that DST_BRES_ERR/INC/DEC also serve a
-  trapezoid's leading edge **[P]**.
+  programs RED_X_INC … ALPHA_START (0x1A40–0x1A6C). In ATI's XP driver
+  6.13.10.5004 it is one 9-register burst from 0x1A40, after SCALE_3D_CNTL
+  (0x1A00) = 0x82 and a GMC with bit 27 (GMC_3D_FCN_EN) and ROP 0xCC, for the
+  two rectangle modes only (triangles go back to GDI) **[D]**. 86Box draws
+  it as a 2D rectangle taking its colour from the 3D pipe **[8]**, which fits.
+  Mac OS X's GL bundle also writes 0x1A40–0x1A60 and 0x1A88–0x1A90 in
+  3-register bursts, purpose unknown **[D]**.
+- Small-text GUI primitives and the NEXT_CHAR packet. The guide documents
+  the SMALL_TEXT (0x93) and NEXT_CHAR (0x19) packet layouts **[S]**; 86Box
+  implements both **[8]**.
+- Trapezoids. No known driver uses them, so the emulation doesn't need
+  them. The basic walk is measured (see [2d-engine.md](2d-engine.md)); still
+  open: sub-pixel starts with non-zero error terms, BRES_SIGN on left-going
+  edges, the pixel pipeline on trapezoids, the 0x1780–0x1794 set, and why a
+  second trapezoid continuing the first left its registers one row short.
+  The walker is probably what the setup engine rasterises triangles with,
+  so the rest belongs with the 3D engine.
 - The microcode's 24 bpp flag (SET_MODE_24BPP, 0x1F) **[S]**.
-- Table fog, and the texture-lighting stage (TEX_LIGHT_FN / ALPHA_LIGHT_FN)
+- Table fog (contradiction 23), and the texture-lighting stage (TEX_LIGHT_FN / ALPHA_LIGHT_FN)
   **[S]**.
 - 2D brush codes 14 and 15 used directly. The card draws an odd mix of two
   brush formats (see [2d-engine.md](2d-engine.md)). Nothing is known to use it.
@@ -265,8 +301,8 @@ These are worth characterising on hardware if anyone has the time.
 - Wrong-direction overlapping blits. On the card the result depends on a
   read-ahead race and doesn't always repeat. The emulation copies in strict
   pixel order.
-- The DP_CNTL trapezoid and anti-aliasing bits. (DST_LAST_PEL, BRES_SIGN
-  and POLY_LINE are emulated for register lines.)
+- The DP_CNTL trapezoid bits (6 and 7) and anti-aliasing bits. (DST_LAST_PEL,
+  BRES_SIGN and POLY_LINE are emulated for register lines.)
 - Register lines with ERR/INC/DEC outside a Bresenham set-up (a positive
   starting ERR, a positive DEC, all three zero). Measured, no rule found.
 - Scaler blocks: source tiling, the source start phase when filtering, YUV
@@ -464,8 +500,12 @@ expansion from memory, tiling (item 14), 24 bpp and the host data start rule
     open: the tile layout of 3D colour, Z and texture surfaces (needs a 3D
     draw).
 15. ~~Host data~~, ~~Bresenham lines~~, ~~GMC load semantics~~, ~~mono
-    expansion from memory~~, ~~tiling~~, ~~24 bpp~~: done. Next in the
-    pcipoke plan: trapezoids.
+    expansion from memory~~, ~~tiling~~, ~~24 bpp~~: done. Trapezoids were
+    cut back to register readback and a few simple shapes (log-only,
+    rage128_2d_trap.py), since no driver uses them; the walker itself is to
+    be probed as the 3D rasteriser.
 16. ~~Whether a colour host data transfer stopped short of both 8 dwords and
     its full count draws nothing, as a mono one does~~: done, it doesn't
     wait (see "Settled: 24 bpp").
+17. ~~Fog table readback and power-on contents (contradiction 23)~~: done
+    (run 20261215-092351). The Z-to-index mapping waits for the 3D probes.

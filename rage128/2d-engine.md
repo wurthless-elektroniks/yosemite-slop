@@ -358,9 +358,10 @@ last row for host data), which is wrong.
 | 2 | DST_Y_MAJOR (lines) |
 | 3 / 4 | DST_X_TILE / DST_Y_TILE: no effect on 2D drawing **[H]** |
 | 5 | DST_LAST_PEL: draw the last pixel of a line |
-| 7 | TRAIL_FILL_DIR |
+| 6 | Trapezoids: trail edge X direction (1 = left to right) **[D]** (Linux aty128.h; the [P] table doesn't name it) |
+| 7 | Trapezoids: fill direction (1 = left to right) **[D]**. [P] calls it TRAIL_FILL_DIR |
 | 8 | BRES_SIGN |
-| 9 | DP_CULL_TRI |
+| 9 | DP_CULL_TRI. aty128.h calls it DST_HOST_BIG_ENDIAN_EN **[D]** |
 | 15 | POLY_LINE |
 | 16 | DP_RASTER_STALL |
 | 17 | DP_TRI_DIS |
@@ -369,7 +370,7 @@ last row for host data), which is wrong.
 
 The emulation uses bits 0–2, and for lines 5 (DST_LAST_PEL), 8 (BRES_SIGN)
 and 15 (POLY_LINE) (see Bresenham lines). The trapezoid and anti-aliasing
-bits aren't modelled.
+bits aren't modelled (see Trapezoids).
 
 A DP_GUI_MASTER_CNTL write, or one to DP_GUI_MASTER_CNTL_C, sets bits 0, 1
 and 15: both directions forwards, and POLY_LINE **[H]**. A reverse-direction
@@ -855,6 +856,119 @@ Lines read **every** brush along the line, never by screen position:
 86Box **[8]** reads only codes 2/3, 6/7 and 11 along lines and draws the
 others solid, tests the error before adding INC (so ATI's set-up ends one
 minor step short), and leaves DST_X/DST_Y and DST_BRES_ERR unchanged.
+
+## Trapezoids
+
+The 2D engine inherited the mach64's trapezoid walker. No shipped driver is
+known to use it, and neither the emulation nor 86Box implements it.
+
+| Register | Notes |
+|----------|-------|
+| `LEAD_BRES_ERR` 0x1600, `LEAD_BRES_INC` 0x1604, `LEAD_BRES_DEC` 0x1608 | Leading edge Bresenham terms **[D]**. Write-only views of DST_BRES_ERR/INC/DEC: they read 0 and a write shows up in DST_BRES_* (20 bits) **[H]**. Writing DST_BRES_* instead draws the same **[H]** |
+| `TRAIL_BRES_ERR` 0x160C, `TRAIL_BRES_INC` 0x1610, `TRAIL_BRES_DEC` 0x1614 | Trailing edge Bresenham terms, 20 bits signed, read back **[H]** |
+| `TRAIL_X` 0x1618, `TRAIL_X_SUB` 0x1620 | Trailing edge X: one 14.4 register. TRAIL_X_SUB keeps 18 bits; TRAIL_X reads its top 14; a TRAIL_X write sets the fraction to 8 (½) **[H]** |
+| `LEAD_BRES_LNTH` 0x161C, `LEAD_BRES_LNTH_SUB` 0x1624 | Height (the _SUB form in 1/16 row). Writing either draws the trapezoid; both read 0, and DST_BRES_LNTH reads the number of rows drawn **[H]** |
+| `DST_X_SUB` 0x15A4, `DST_Y_SUB` 0x15A8 | DST_X and DST_Y as 14.4: 18 bits kept, the plain registers read the top 14, and DST_X/DST_Y/DST_Y_X writes set the fraction to 8 **[H]** (as XFree86's comment says) |
+| 0x1780–0x1794 | `BRES_DST_ERR_DEC`, `TRAIL_BRES_T12_ERR_DEC`, `TRAIL_BRES_T12_INC`, `DP_T12_CNTL`, `DST_BRES_T1_LNTH`, `DST_BRES_T2_LNTH` (Linux aty128.h) **[D]**. All read 0. A BRES_DST_ERR_DEC write loads DST_BRES_DEC with its low 20 bits and leaves DST_BRES_ERR alone; the next three change no register read here; the two LNTH registers weren't written **[H]**. Probably a triangle as two trapezoids (T1, T2) |
+
+The addresses are from xf86-video-r128's r128_reg.h and Linux's aty128.h;
+the same names are in ATI's own register name table in its Windows OpenGL
+driver (without the T12 set). The DP_CNTL bits are 0 (leading edge X
+direction), 1 (Y direction), 6 (trailing edge X direction), 7 (fill
+direction) and 8 (BRES_SIGN) **[D]**.
+
+The only programming example is XFree86's R128SubsequentSolidFillTrap
+(r128_accel.c), which is compiled out ("Trapezoids don't work"; the notes at
+the top of the file say it might, with the right Bresenham error values). It
+writes DP_CNTL (bit 0 if the left edge goes right, bit 6 if the right edge
+does, bits 1 and 7 always, BRES_SIGN commented out), DST_Y_SUB and DST_X_SUB
+(the left edge), TRAIL_BRES_ERR = e − dx, INC = dx, DEC = −dy and TRAIL_X_SUB
+for the right edge, the same for the left edge in LEAD_BRES_*, and last
+LEAD_BRES_LNTH_SUB = height << 4. A disabled variant swaps the roles (lead on
+the right, bit 7 clear). Its comment says the non-_SUB position registers set
+the sub-pixel part to 0.5 (0x08). Its error terms are in whole pixels while
+the positions are in 1/16, which may be why it failed. The mach64 3D HAL
+scales its terms by 4 for quarter-pixel vertices.
+
+PM4_VC_FPU_SETUP has a TRAP_BITS_DISABLE bit (9) next to FPU_SUB_PIX_2BITS/
+4BITS **[D]** (r128_reg.h). So the setup engine probably draws triangles
+through this walker, and its fill rule and sub-pixel handling are the 3D
+rasteriser's too. That is where the walker matters for emulation; it's to be
+probed with the 3D engine.
+
+**No driver uses it** **[D]**. None of these writes the registers above
+(checked by disassembly; the only access is the ROM ndrv zeroing DST_X_SUB
+and DST_Y_SUB in its engine set-up):
+
+- XFree86 r128 (compiled out, see above);
+- ATI's NT4 driver 4.3.3261 (display driver, OpenGL, miniport): fills go
+  through POLYSCANLINES;
+- ATI's XP driver 6.13.10.5004 (the same): its GradientFill takes only the
+  two rectangle modes, triangles go back to GDI;
+- Mac OS 9: the card ROM ndrv, ATI Graphics Accelerator 5.6.5 and the RAVE
+  engine;
+- Mac OS X 10.4: the ATIRage128 kext, GA plugin and GL bundle 1.4.4;
+- 86Box's Windows 9x/2000 and Linux driver traces never needed them.
+
+### What the card does **[H]**
+
+Measured with pcipoke's `rage128_2d_trap.py` (run 20261215-091255: register
+readback and 18 small trapezoids at 32 bpp, solid brush, PATCOPY). The rules
+below reproduce every image and every register read afterwards except the
+one noted. Sub-pixel starts were only tried with error terms of 0, and
+BRES_SIGN only on right-going edges.
+
+- **Start:** writing LEAD_BRES_LNTH or LEAD_BRES_LNTH_SUB draws; the other
+  registers draw nothing. The lead edge starts at DST_X_SUB, the trail edge
+  at TRAIL_X_SUB, both as pixel (X_SUB − 8) >> 4, i.e. floor(x − ½).
+  Before the first row each edge steps (by one pixel in its DP_CNTL
+  direction, adding DEC, not INC) while its error is ≥ 0, or > 0 with
+  BRES_SIGN. So ERR = 0 with the integer registers (x + ½) starts one pixel
+  further on.
+- **Rows:** going down (DP_CNTL bit 1), the rows whose centre (row + ½) lies
+  in [y, y + h), y = DST_Y_SUB and h the height in 1/16; going up, those in
+  [y − h, y). The integer registers give y + ½ and a whole height, so
+  DST_Y_X y and LEAD_BRES_LNTH n draw rows y to y + n − 1 going down, and
+  y − n to y − 1 going up.
+- **Each row:** the span from the lead edge to the trail edge, **both edge
+  pixels included**: [lead, trail] with bit 7 set (fill left to right),
+  [trail, lead] with it clear; nothing if the edges are the wrong way round
+  for the fill direction, one pixel if they are equal. Then each edge adds
+  INC and steps while its error is ≥ 0 (> 0 with BRES_SIGN), adding DEC. A
+  shallow edge so moves several pixels between rows; the span only covers
+  where it is on each row.
+- **BRES_SIGN** (bit 8) applies to both edges: with it set a zero error
+  doesn't step.
+- **Scale:** only the ratios of ERR, INC and DEC matter. The same edge with
+  all three ×16 draws the same.
+- **Afterwards** DST_X/TRAIL_X are the edges after the last row's step (the
+  _SUB forms with fraction 8), DST_Y the row after the last, DST_BRES_ERR
+  and TRAIL_BRES_ERR the errors, DST_BRES_LNTH the row count. A second
+  trapezoid that writes only DP_CNTL, the trail terms, TRAIL_X and the
+  height carries on from there and draws as expected (a triangle in two
+  halves). In that one case the registers read afterwards were those of its
+  last row (DST_Y 27, not 28, and the edges and error one step back), which
+  the rules above don't explain.
+- **GUI_STAT** read straight after the start write: 0xBD000040, sometimes
+  with bit 23 (EDGEWALK) set too.
+
+Unlike the mach64's walker as 86Box models it, both edge pixels are drawn,
+and equal edges draw one pixel.
+
+Pictures of every case (made with pcipoke's `tools/r128_trap_png.py`), for
+example the vertical-edge reference, the 45° tie with and without BRES_SIGN,
+and the two-trapezoid triangle:
+
+![rect-int](img/trapezoids/rect-int.png)
+![diag](img/trapezoids/diag.png)
+![diag-sign](img/trapezoids/diag-sign.png)
+![two](img/trapezoids/two.png)
+
+All 18 are in [img/trapezoids/](img/trapezoids/), with a contact sheet.
+
+Not measured: sub-pixel starts with non-zero error terms, BRES_SIGN on
+left-going edges, ROPs, brushes, write mask, colour compare, scissors and
+other depths, and drawing through the 0x1780–0x1794 set.
 
 ## Scaler registers (direct, non-CCE)
 

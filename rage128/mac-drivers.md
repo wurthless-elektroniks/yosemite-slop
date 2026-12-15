@@ -16,6 +16,13 @@ The ROM is a **single FCode image**: PCIR code type 1, with no x86 code. It is
 0x12800 bytes (74 KiB) and carries the Mac OS ndrv `.Display_Rage128`
 version 1.0.1.
 
+The ndrv isn't stored as one block: the FCode builds the
+`driver,AAPL,MacOS,PowerPC` property from 238 string literals of 252 bytes
+(b" 0x12, length 0xFC), joined with encode-bytes (0x115) and encode+ (0x112)
+tokens. The PEF starts at ROM offset 0x37D4; to extract it, start at the
+b" at 0x37D2 and keep each literal's bytes, skipping the tokens in between.
+That gives a 59,635-byte PEF with 50,712 bytes of code.
+
 Dump: CRC32 `ab00bb87`, SHA1 `6c0153db8e0316c1c59a42b8f6c4d4c312c598b0`.
 The dump ends at the image length given in the PCIR header. A read of a real
 card's ROM BAR matches it over that length **[H]**. What follows in the EEPROM
@@ -91,6 +98,11 @@ There are two versions: the one in the card ROM, and the one installed by the
   with an unaligned 32-bit read**. If the host bridge or emulator mishandles
   unaligned access to a byte-addressable register, CRTC_EN ends up clear and
   the screen blanks. This was seen under MAME and judged a MAME core issue.
+- **Engine set-up** (ROM ndrv): through its register-write helper, BUS_CNTL =
+  0x7033A340, BUS_CNTL1 = 0xF, DAC_CNTL = 0xFF000102, GEN_RESET_CNTL = 0,
+  0x130 = 0x50, 0x128 = 0xC, GUI_DEBUG0 = 0, WAIT_UNTIL = 0, DST_Y_SUB = 0,
+  DST_X_SUB = 0. These are its only writes at 0x1400 and up; it has no
+  drawing code and builds no packets **[D]**.
 - **Cursor:** both ndrvs put the cursor image at VRAM offset 64. For a cursor
   clipped at the top they add a row offset to CUR_OFFSET: the ROM ndrv adds
   yoff·2, the ATI Driver Update one (yoff·16) & 0xFF. That only works if
@@ -99,6 +111,16 @@ There are two versions: the one in the card ROM, and the one installed by the
 ### 2. "ATI Graphics Accelerator" (QuickDraw acceleration)
 
 All of its drawing goes through CCE packets via the resource manager.
+
+Version 5.6.5 (1994–2002) keeps its code in `accl` resources, one PEF per
+chip family: GraphicsAcceleration (mach64/Rage), GraphicsAccelerationPro,
+GraphicsAccelerationLTPro, GraphicsAccelerationR128 and
+GraphicsAccelerationR6 (Radeon), plus an `intr` GAInterfacePro. The R128
+module (295,540 bytes of code) builds PAINT (0x91), BITBLT (0x92), POLYLINE
+(0x95), PAINT_MULTI (0x9A) and TRANS_BITBLT (0x9C) packets, and
+single-register Type 0 writes to DST_PITCH_OFFSET, DP_GUI_MASTER_CNTL,
+DP_CNTL, DP_DATATYPE, DP_WRITE_MASK, CLR_CMP_MASK, PC_GUI_CTLSTAT,
+HOST_DATA_LAST and a few others **[D]**.
 
 - **Fills** use DP_SRC_SOURCE = memory with ROP 0xF0 (PATCOPY). SRC_X/SRC_Y
   are left wherever the last blit ended. The hardware must ignore the source,
@@ -232,6 +254,14 @@ with blending and the alpha test off.
   source format in 0x1A20). It's blended with MISC_3D_STATE_CNTL_REG =
   0x0054_0100 and clipped with SC_TOP_LEFT_C / SC_BOTTOM_RIGHT_C.
 - **Overlay:** spins on OV0_REG_LOAD_CNTL LOCK_READBACK before programming.
+- **What builds the packets:** the kext only relays and patches command
+  buffers built in user space (a vendor token stream, token in the top byte,
+  0x01–0x0E), and builds a few itself: BITBLT_MULTI (0x9B) and 0x31 around
+  swaps and copies. The GA plugin (2D) exports r128Copy, r128CopyRegion,
+  r128Fill, r128SolidLines, r128SolidScanlines and the cursor calls, and
+  builds HOSTDATA_BLT, POLYLINE, SCALING, POLYSCANLINES, PAINT_MULTI and
+  BITBLT_MULTI. The GL bundle builds 3D_RNDR_GEN_PRIM (0x25), SCALING,
+  PAINT_MULTI and BITBLT_MULTI **[D]**.
 - **Readback:** copies surfaces from VRAM to system memory with bus-master GUI
   DMA (descriptor table at 0x0A50, busy in 0x0A10 bit 27). See the 2D notes.
 - **2D setup:** the kext soft-resets the GUI engine when it starts and never
@@ -265,5 +295,13 @@ used here. The NT display driver is the source of:
 - the POLYSCANLINES layout;
 - the 0x1F packet marker;
 - the GDI GradientFill path, which programs RED_X_INC … ALPHA_START
-  (0x1A40–0x1A6C) and a direct (non-CCE) setup-engine trigger that hasn't been
-  decoded.
+  (0x1A40–0x1A6C). See open-questions.md for what the XP driver does.
+
+Checked since, for trapezoid register use (none found, see
+[2d-engine.md](2d-engine.md)): the NT4 driver 4.3.3261 (Aug 2001; packets
+PAINT, HOSTDATA_BLT, POLYLINE, 0x96, 0x97, POLYSCANLINES, PAINT_MULTI,
+TRANS_BITBLT, NEXT_CHAR, PLY_NEXTSCAN, SET_SCISSORS, SET_MODE_24BPP, 0x28;
+DrvFillPath draws through POLYSCANLINES/PLY_NEXTSCAN) and the XP driver
+6.13.10.5004 (Jan 2002, listed for the Rage 128 Pro; adds BITBLT, 0x25 and
+0x31; DrvGradientFill accelerates only GRADIENT_FILL_RECT_H/V with two
+vertices and one rectangle, and hands triangles to EngGradientFill) **[D]**.

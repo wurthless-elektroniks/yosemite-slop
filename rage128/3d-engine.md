@@ -531,12 +531,52 @@ second.
 The destination is DST_PITCH_OFFSET_C (same packing as DST_PITCH_OFFSET). Its
 format is DP_GUI_MASTER_CNTL_C bits 11:8.
 
-**Table fog** (not emulated) **[S]**: MISC_3D_STATE_CNTL_REG FOG_TABLE_EN
-selects it. The factor comes from a 256-entry table of 8-bit values, indexed
-by the interpolated **Z**, not W. Load it by writing the start index to
-FOG_TABLE_INDEX, then the entries to FOG_TABLE_DATA (the index advances after
-each write). FOG_3D_TABLE_START, _END and _DENSITY registers exist. The fog
-colour is RGB888. None of these addresses is given.
+**Table fog** (not emulated): MISC_3D_STATE_CNTL_REG FOG_TABLE_EN selects it
+**[M]**. The factor comes from a 256-entry table of 8-bit values, indexed by
+the interpolated **Z**, not W, and 255 leaves the pixel unfogged **[S]**. Load
+it by writing the start index to FOG_TABLE_INDEX (0x1A14), then the entries to
+FOG_TABLE_DATA (0x1A18). The index advances after each write **[S]**; the
+addresses come from captured Windows 98 Direct3D traffic **[8]**. The fog
+colour is FOG_COLOR_C (0x1CAC, RGB888).
+
+The chip has no built-in curve. The Windows 98 Direct3D driver writes all 256
+entries from index 0, with the application's fog curve worked into the values,
+and never writes FOG_3D_TABLE_START, _END or _DENSITY (0x1810–0x1818) **[8]**.
+The Rage 128 Pro guide's revision history lists those three as removed
+**[P]**. The Mac OS 9 driver doesn't use table fog: it computes vertex fog on
+the CPU for every fog mode **[D]**.
+
+On the card **[H]** (pcipoke `rage128_3d_fog.py`, run 20261215-092351):
+
+- **FOG_TABLE_DATA reads back** the entry at FOG_TABLE_INDEX, in bits 7:0
+  (the rest read 0). Reads don't move the index. FOG_TABLE_INDEX reads back
+  its 8 bits.
+- **Writes** keep bits 7:0 of the value and advance the index by one,
+  wrapping from 255 to 0 (256 writes from 0 leave it at 0).
+- **SCALE_3D_FN = 0** (MISC_3D_STATE_CNTL_REG bits 9:8, its reset value)
+  blocks the table: FOG_TABLE_DATA writes are dropped, though they still
+  advance the index, and FOG_TABLE_DATA reads return entry (index & 1)
+  whatever the index (entries 0 and 1 alternate through the table). The
+  index itself can be written. With SCALE_3D_FN = 2 everything works as
+  above. So a driver has to set SCALE_3D_FN before loading the table, and
+  any DP_GUI_MASTER_CNTL write with bit 27 clear in between clears it again.
+- **Power-on contents:** not a fog curve and not 0xFF. After a PCI reset with
+  nothing having written the table since the card was powered up, it held
+  164 different values with no pattern (3 zeros, no 0xFF), which looks like
+  uninitialised RAM. After a cold power-up (run 20261215-092906) it held
+  nearly the same garbage again: 153 of 256 entries equal, 130 of 2048 bits
+  different. That is how SRAM powers up (each cell mostly settles the same
+  way, some don't), so the power-on contents are undefined; any fill will do
+  for an emulation.
+- **A PCI reset leaves the table alone** (a PC reset through port 0xCF9,
+  run 20261215-092729: all 256 entries as last written).
+- **A GUI soft reset** (GEN_RESET_CNTL SOFT_RESET_GUI) leaves the table alone.
+
+Not known: how Z becomes an index. 86Box fills the table with 0xFF at
+reset, has no read path, and indexes it with Z × 255 (Z clamped to 0–1.0),
+blending neighbouring entries by the fraction **[8]/[A]**. It added the blend so a
+ramp packed into about nine entries (Thief 2) doesn't draw as bands. See
+"Table fog" in [open-questions.md](open-questions.md).
 
 The chroma key uses TEXTURE_CLR_CMP_CLR_C / _MSK_C. It rejects texels equal to
 the key under the mask, testing the nearest texel of unit 0 before the alpha

@@ -13,6 +13,8 @@ Claude analyzed the following to generate this:
 - The X.Org r128, Linux aty128fb, Linux r128 DRM and Mesa r128 drivers
 - ATI's "Rage 128 driver 1.02" CD for Windows 9x/NT4/2000/XP, including
   the register name table in its OpenGL driver
+- ATI's NT4 (4.3.3261) and XP (6.13.10.5004) Rage 128 drivers, checked for
+  trapezoid register use
 - Mac OS 9 drivers: the card ROM ndrv, ATI Driver Update, ATI Graphics
   Accelerator and the ATI Rage 128 3D Accelerator RAVE engine
 - Mac OS X 10.4 ATIRage128 drivers (1.4.4): kext, GL, 2D and DVD
