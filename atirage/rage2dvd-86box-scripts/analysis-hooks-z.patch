@@ -1,0 +1,129 @@
+analysis-hooks-z.patch: Z dump and Z-test logging for the Mach64.Macrun suite (analysis only, not for upstream; see ../rage2dvd-86box.md, "Z values").
+Base: 86Box ed0ff7fb6 with ../86box-patches/mach64-rage2plus-card.patch, mach64-rage2plus-fields.patch and mach64-macrun-tests.patch.
+ZDUMP=FILE: every differing Z pixel as 'case x y card 86box writer address' (writer = trapezoid serial << 4 | first 1 | last 2 | textured 4 | written 8).
+ZWATCH=FILE ZLOG=FILE: for the addresses in FILE ('case address', in run order), log every Z test ('A address x y trap depth stored pass textured z') and every pixel the texture stage killed ('K address x y trap depth').
+
+--- a/src/video/vid_ati_mach64_3d.c
++++ b/src/video/vid_ati_mach64_3d.c
+@@ -464,6 +464,10 @@
+     return (uint32_t) value & 0x1fffffff;
+ }
+ 
++uint32_t *mach64_zinfo;
++uint8_t *mach64_zwatch;
++FILE *mach64_zlog;
++uint32_t mach64_trap_serial;
+ /* Likewise for Z: the depth compared is the field's, not the wide sum's. */
+ static uint16_t
+ mach64_3d_s16_12_depth(int64_t value)
+@@ -2363,10 +2367,15 @@
+         rgba_t   src;
+         uint16_t depth = 0;
+         int      draw  = mach64_3d_pixel_source(ctx, px, shade, s, t, dsdx, dtdx, dsdy, dtdy, &src);
++        if (!draw && px->z_enabled && mach64_zwatch && mach64_zwatch[(z_addr >> 1) & 0x1fffff] && mach64_zlog)
++            fprintf(mach64_zlog, "K %u %d %d %u %u\n", z_addr, x, y, mach64_trap_serial, mach64_3d_s16_12_depth(z));
+ 
+         if (draw && px->z_enabled) {
+             depth = mach64_3d_s16_12_depth(z);
+             draw  = mach64_3d_z_test(depth, mach64_3d_vram_read16(mach64, z_addr), (px->z_cntl >> Z_TEST_SHIFT) & 7);
++            if (mach64_zwatch && mach64_zwatch[(z_addr >> 1) & 0x1fffff] && mach64_zlog)
++                fprintf(mach64_zlog, "A %u %d %d %u %u %d %d %d %lld\n", z_addr, x, y, mach64_trap_serial, depth,
++                        mach64_3d_vram_read16(mach64, z_addr), draw, px->textured, (long long) z);
+         }
+         if (draw) {
+             uint32_t raw        = 0;
+@@ -2389,8 +2398,11 @@
+                     mach64_3d_write_dst_raw(ctx, addr, dst->format, raw);
+                 else
+                     mach64_3d_write_dst(ctx, dither, addr, dst->format, src, x, y);
+-                if (px->z_write)
++                if (px->z_write) {
+                     mach64_3d_vram_write(mach64, z_addr, depth, 2);
++                    if (mach64_zinfo)
++                        mach64_zinfo[(z_addr >> 1) & 0x1fffff] = (mach64_trap_serial << 4) | ((x == row->first) ? 1 : 0) | ((x == row->end - 1) ? 2 : 0) | (px->textured ? 4 : 0) | 8;
++                }
+             }
+         }
+ 
+@@ -2645,6 +2657,7 @@
+ static void
+ mach64_3d_draw_trapezoid(mach64_3d_t *ctx, uint32_t cmd)
+ {
++    mach64_trap_serial++;
+     mach64_t            *mach64 = ctx->mach64;
+     uint32_t             cntl   = ctx->regs[SCALE_3D_CNTL >> 2];
+     int                  fcn    = (cntl >> SCALE_3D_FCN_SHIFT) & 3;
+--- a/tests/video/vid_ati_mach64_macrun_test.c
++++ b/tests/video/vid_ati_mach64_macrun_test.c
+@@ -57,6 +57,10 @@
+ #include "../../src/video/vid_ati_mach64.h"
+ #include <86box/agpgart.h>
+ #include <86box/dma.h>
++extern uint32_t *mach64_zinfo;
++extern uint8_t *mach64_zwatch;
++extern FILE *mach64_zlog;
++extern uint32_t mach64_trap_serial;
+ 
+ #define VRAM_SIZE (4 << 20)
+ #define WIDTH     640
+@@ -218,6 +222,10 @@
+ card_create(void)
+ {
+     mach64_t *mach64 = calloc(1, sizeof(mach64_t));
++    if (!mach64_zinfo)
++        mach64_zinfo = calloc(1u << 21, 4);
++    else
++        memset(mach64_zinfo, 0, (1u << 21) * 4);
+ 
+     if (mach64) {
+         mach64->svga.vram        = calloc(1, VRAM_SIZE);
+@@ -710,6 +718,18 @@
+         free(raw);
+     }
+ 
++    static FILE *zd;
++    if (s->kind == 1 && getenv("ZDUMP")) {
++        if (!zd)
++            zd = fopen(getenv("ZDUMP"), "w");
++        for (int y = 0; y < HEIGHT; y++)
++            for (int x = 0; x < WIDTH; x++) {
++                uint32_t a = pixel_at(&card[y * row + x * s->bpp], s->bpp);
++                uint32_t b = pixel_at(&emu[y * row + x * s->bpp], s->bpp);
++                if (a != b)
++                    fprintf(zd, "%s %d %d %u %u %u %u\n", c->name, x, y, a, b, mach64_zinfo[((s->offset + y * row + x * 2) >> 1) & 0x1fffff], (unsigned) (s->offset + y * row + x * 2));
++            }
++    }
+     for (int y = 0; y < HEIGHT; y++)
+         for (int x = 0; x < WIDTH; x++) {
+             uint32_t a = pixel_at(&card[y * row + x * s->bpp], s->bpp);
+@@ -923,6 +943,30 @@
+         }
+ 
+         mach64_t *m = card_create();
++        if (getenv("ZWATCH")) {
++            static FILE *wf;
++            static char  wname[256];
++            static unsigned waddr;
++            static int   have;
++            if (!wf) {
++                wf = fopen(getenv("ZWATCH"), "r");
++                mach64_zwatch = calloc(1u << 21, 1);
++                mach64_zlog = fopen(getenv("ZLOG"), "w");
++            }
++            memset(mach64_zwatch, 0, 1u << 21);
++            fprintf(mach64_zlog, "C %s\n", c.name);
++            for (;;) {
++                if (!have) {
++                    if (fscanf(wf, "%255s %u", wname, &waddr) != 2)
++                        break;
++                    have = 1;
++                }
++                if (strcmp(wname, c.name))
++                    break;
++                mach64_zwatch[(waddr >> 1) & 0x1fffff] = 1;
++                have = 0;
++            }
++        }
+         replay(m, &c);
+         for (uint32_t s = 0; s < c.nsurf; s++)
+             differs |= compare_surface(m, &c, &c.surf[s], t);

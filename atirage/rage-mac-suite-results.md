@@ -396,7 +396,18 @@ wasted. This is a good first probe for the real-hardware harness.
   * RAGE II family: binding a CLUT texture (SetPtr) zeroes all 256 entries. The table is then loaded in
     RenderStart and again in every DrawTriTexture via TEX_PALETTE (0x37C) as `index << 24 | RGB`. RGB comes from
     the table's big-endian xRGB words (the top byte is dropped). CL8 tables load 256 entries, CL4 tables 16;
-    all match the seeded table [S]. DAC_CNTL (0x0C4) = 0xD00 around it [?].
+    all match the seeded table [S]. Around the loads the driver read-modify-writes DAC_CNTL (0x0C4) and
+    CONFIG_STAT0 (0x0E4); the suite's fake chip reads both as 0 (CONFIG_STAT0 4), so its logs show 0xD00 and
+    0x24/0x04. Rerun on `tex/9A004754/cl5_table0` with a RAGE II+DVD's values read back (DAC_CNTL
+    0x8701200A, CONFIG_STAT0 0x15) [M, 2026-12-16]:
+    * TtRegister: DAC_CNTL = (x | 0x100) & ~0x800, DAC_REGS byte 0 = 0, DAC_CNTL = x.
+    * SetPtr: CONFIG_STAT0 |= 0x20; DAC_CNTL |= 0xD00; the 256 TEX_PALETTE writes; DAC_CNTL and CONFIG_STAT0
+      put back.
+    * RenderStart and DrawTriTexture: DAC_CNTL |= 0xD00, the palette again (under SCALE_3D_CNTL 0x12902C5),
+      and the triangles drawn with DAC_CNTL bits 8, 10 and 11 still set.
+    * RenderEnd: DAC_CNTL = x | 0x400 (bits 8 and 11 cleared, 10 left set).
+    The streams for 0x205 (4754 rev 9Ah, plain RAGE II), 0x206 (IIC) and 0x303 (LT) are identical here
+    (4,386 writes).
   * Pro family: no TEX_PALETTE writes. TtRegister clears 2048 bytes of VRAM at the palette area. RenderStart
     stores the table there with the CPU, then loads it with a scaler pass: SCALE_3D_CNTL = 0x40 (fcn 1),
     TEX_CNTL = 0x40800000, SCALE_OFF (0x1C0) = 0x296804 (CL8) or 0x296004 (CL4), SCALE_WIDTH (0x1DC) = 0x400,

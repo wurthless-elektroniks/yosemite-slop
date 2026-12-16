@@ -1,0 +1,131 @@
+analysis-hooks-tex.patch: the card's S/T stepping and alpha mask as switches, for the Mach64.Macrun suite (analysis only, not for upstream; see ../rage2dvd-86box.md, "Texturing").
+Base: 86Box ed0ff7fb6 with ../86box-patches/mach64-rage2plus-card.patch, mach64-rage2plus-fields.patch and mach64-macrun-tests.patch (as analysis-hooks-z.patch; apply one or the other).
+CARD_ST=1: every step along a span or down the rows adds the first-order S/T increment without its low 5 bits; the second-order terms accumulate in full (pcipoke rage2_tex_st, run 20261216-154900).
+CARD_AMASK=1: with TEX_AMASK_AEN and MIP_MAP_DISABLE, a filtered pixel is masked by the alpha bit of the texel point sampling would read (pcipoke rage2_tex_filter).
+
+--- a/src/video/vid_ati_mach64_3d.c
++++ b/src/video/vid_ati_mach64_3d.c
+@@ -26,6 +26,7 @@
+ 
+ #include <float.h>
+ #include <math.h>
++#include <stdlib.h>
+ #include <simde/x86/sse2.h>
+ #include "vid_ati_mach64.h"
+ #include <86box/dma.h>
+@@ -464,6 +465,19 @@
+     return (uint32_t) value & 0x1fffffff;
+ }
+ 
++/* Analysis switches (pcipoke rage2_tex.py, run 20261216-154900): CARD_ST=1 steps S/T as the card does
++   (each first-order increment without its low 5 bits at every step, second-order terms in full);
++   CARD_AMASK=1 masks a filtered pixel by the point-sampling texel's alpha bit. */
++static int
++mach64_card_env(const char *name)
++{
++    const char *v = getenv(name);
++    return v && atoi(v);
++}
++#define CARD_ST    mach64_card_env("CARD_ST")
++#define CARD_AMASK mach64_card_env("CARD_AMASK")
++#define CARD_LO(v) (CARD_ST ? ((v) & ~(int64_t) 31) : (v))
++
+ /* Likewise for Z: the depth compared is the field's, not the wide sum's. */
+ static uint16_t
+ mach64_3d_s16_12_depth(int64_t value)
+@@ -2052,10 +2066,10 @@
+     p->b += p->bx;
+     p->a += p->ax;
+     p->z += p->zx;
+-    p->s += p->sxi;
++    p->s += CARD_LO(p->sxi);
+     p->sxi += p->sx2;
+     p->syi += p->sxy2;
+-    p->t += p->txi;
++    p->t += CARD_LO(p->txi);
+     p->txi += p->tx2;
+     p->tyi += p->txy2;
+ }
+@@ -2068,10 +2082,10 @@
+     p->b += p->by;
+     p->a += p->ay;
+     p->z += p->zy;
+-    p->s += p->syi;
++    p->s += CARD_LO(p->syi);
+     p->syi += p->sy2;
+     p->sxi += p->sxy2;
+-    p->t += p->tyi;
++    p->t += CARD_LO(p->tyi);
+     p->tyi += p->ty2;
+     p->txi += p->txy2;
+ }
+@@ -2300,6 +2314,11 @@
+         int    key_inhibit;
+         rgba_t texel = mach64_3d_argb_rgba(mach64_3d_sample_texture(ctx, px->texture, px->cntl, s, t, dsdx, dtdx, dsdy, dtdy, &draw, &key_inhibit));
+ 
++        if (CARD_AMASK && (px->cntl & TEX_MAP_AEN) && (px->cntl & TEX_AMASK_AEN) && (px->cntl & MIP_MAP_DISABLE)) {
++            mach64_3d_texel_t pt = mach64_3d_sample_map(ctx, &px->texture[0], 0, s, t);
++            texel.a              = (texel.a & ~1) | ((pt.argb >> 24) & 1);
++        }
++
+         if (!draw || key_inhibit || !mach64_3d_texture_alpha(px->cntl, &texel, shade.a))
+             return 0;
+         *src = mach64_3d_texture_light(px->cntl, texel, shade);
+@@ -2354,6 +2373,11 @@
+         t    = mach64_3d_quad_at(row->t, row->txi, p->tx2, n);
+         dsdx = mach64_3d_quad_step(row->sxi, p->sx2, n, lead_dir);
+         dtdx = mach64_3d_quad_step(row->txi, p->tx2, n, lead_dir);
++        if (CARD_ST) {
++            s = row->s, t = row->t;
++            for (int i = 0; i < n; i++)
++                s += CARD_LO(row->sxi + (int64_t) i * p->sx2), t += CARD_LO(row->txi + (int64_t) i * p->tx2);
++        }
+         dsdy = row->syi + n * p->sxy2;
+         dtdy = row->tyi + n * p->txy2;
+     }
+@@ -2402,7 +2426,18 @@
+         b += p->bx * lead_dir;
+         a += p->ax * lead_dir;
+         z += p->zx * lead_dir;
+-        if (px->textured) {
++        if (px->textured && CARD_ST) {
++            /* k steps from the lead to this pixel; the next pixel along +X is one more or one fewer */
++            int k = (x - row->lead) * lead_dir;
++            if (lead_dir > 0)
++                s += CARD_LO(row->sxi + (int64_t) k * p->sx2), t += CARD_LO(row->txi + (int64_t) k * p->tx2);
++            else
++                s -= CARD_LO(row->sxi + (int64_t) (k - 1) * p->sx2), t -= CARD_LO(row->txi + (int64_t) (k - 1) * p->tx2);
++            dsdx += p->sx2;
++            dtdx += p->tx2;
++            dsdy += p->sxy2 * lead_dir;
++            dtdy += p->txy2 * lead_dir;
++        } else if (px->textured) {
+             s += dsdx;
+             t += dtdx;
+             dsdx += p->sx2;
+@@ -2724,12 +2759,19 @@
+         p->b = mach64_3d_s8_12_decode((uint32_t) (p->b + p->bx * initial_steps));
+         p->a = mach64_3d_s8_12_decode((uint32_t) (p->a + p->ax * initial_steps));
+         p->z = mach64_3d_s16_12_decode((uint32_t) (p->z + p->zx * initial_steps));
+-        p->s = mach64_3d_quad_at(p->s, p->sxi, p->sx2, initial_steps);
+-        p->sxi += p->sx2 * initial_steps;
+-        p->syi += p->sxy2 * initial_steps;
+-        p->t = mach64_3d_quad_at(p->t, p->txi, p->tx2, initial_steps);
+-        p->txi += p->tx2 * initial_steps;
+-        p->tyi += p->txy2 * initial_steps;
++        if (CARD_ST) {
++            for (int i = 0; i < initial_steps; i++) {
++                p->s += CARD_LO(p->sxi), p->sxi += p->sx2, p->syi += p->sxy2;
++                p->t += CARD_LO(p->txi), p->txi += p->tx2, p->tyi += p->txy2;
++            }
++        } else {
++            p->s = mach64_3d_quad_at(p->s, p->sxi, p->sx2, initial_steps);
++            p->sxi += p->sx2 * initial_steps;
++            p->syi += p->sxy2 * initial_steps;
++            p->t = mach64_3d_quad_at(p->t, p->txi, p->tx2, initial_steps);
++            p->txi += p->tx2 * initial_steps;
++            p->tyi += p->txy2 * initial_steps;
++        }
+     }
+ 
+     for (int i = 0; i < len; i++) {

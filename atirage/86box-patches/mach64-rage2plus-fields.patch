@@ -1,0 +1,308 @@
+mach64-rage2plus-fields.patch: the RAGE II+DVD's coordinate and scissor field widths, measured with pcipoke's
+rage2_fields suite (device-tests/rage2_fields.py, runs 20261216-090050 and 20261216-090502). For the 3D Rage II+
+only (not the IIC, not the Rage Pro), as mach64-rage2plus-card.patch:
+  - 13-bit signed horizontal scissors in the 2D engine and the scaler too (SC_RIGHT 1FFFh clips everything,
+    2000h lets one column through); TouchMaster II's SC_LEFT_RIGHT 1FFF3FFFh blanks the scaler
+  - the scaler draws at negative X and Y (the end of the row above, rows above wrapping through video
+    memory) and takes 15-bit heights
+  - the 3D engine isn't cut to the row: X below 0 lands at the end of the row above, X past the pitch at
+    the start of the next
+  - crossed trapezoid edges aren't skipped: the row runs from the lead in the fill direction until it
+    meets the trail, X wrapping at 13 bits (lead 0, trail -16 or -4096: the whole scissor)
+  - GUI_STAT's scissor flags are bits 8-11 in the dword read, compared against 13-bit scissors
+  - DST_Y_X, DST_Y_X_ALIAS, DST_X_Y, DST_HEIGHT_WIDTH, DST_X_WIDTH, DST_WIDTH_HEIGHT, SC_LEFT_RIGHT and
+    SC_TOP_BOTTOM read 0; DST_X/SC_LEFT/SC_RIGHT read 13 bits, DST_Y/SC_TOP/SC_BOTTOM 15
+Not modelled: DST_BRES_LNTH reads back without bit 31 and sets DST_WIDTH and DST_HEIGHT (15 bits) on the card.
+Effect, tests built standalone: Mach64.Macrun unchanged (126 identical, every count the same). Mach64.Accel fails
+3 checks, all of them a GT-B fill after DP_SET_GUI_ENGINE, whose SC_RIGHT 1FFFh the tests read as 14 bits;
+Mach64.3D fails 18 more than with mach64-rage2plus-card.patch alone, all "signed GUI scissor comparisons"
+expecting the flags at bits 4-7. Neither suite is updated. Kept for documenting the card; not for upstream.
+Base: 86Box ed0ff7fb67e7b3a040984aaa903e3b1bb73ed11e (master) with mach64-rage2plus-card.patch applied first.
+
+diff --git a/src/video/vid_ati_mach64.c b/src/video/vid_ati_mach64.c
+index 406c9dd..7980067 100644
+--- a/src/video/vid_ati_mach64.c
++++ b/src/video/vid_ati_mach64.c
+@@ -2167,7 +2167,7 @@ mach64_ext_readb(uint32_t addr, void *priv)
+                     /* DSTX/DSTY against the scissors, bits 8-11. */
+                     int x  = ((int) (mach64->dst_y_x << 3)) >> 19;
+                     int y  = ((int) (mach64->dst_y_x << 17)) >> 17;
+-                    const int sc_shift = (mach64->type >= MACH64_GTB) ? 18 : 19;
++                    const int sc_shift = ((mach64->type >= MACH64_GTB) && !mach64_rage2plus(mach64)) ? 18 : 19;
+                     int sl = ((int) (mach64->sc_left_right << sc_shift)) >> sc_shift;
+                     int sr = ((int) ((mach64->sc_left_right >> 16) << sc_shift)) >> sc_shift;
+                     int st = ((int) (mach64->sc_top_bottom << 17)) >> 17;
+diff --git a/src/video/vid_ati_mach64.h b/src/video/vid_ati_mach64.h
+index 1169a7b..599a7c5 100644
+--- a/src/video/vid_ati_mach64.h
++++ b/src/video/vid_ati_mach64.h
+@@ -674,6 +674,16 @@ mach64_has_busmaster(const mach64_t *mach64)
+     return mach64->rage2c || mach64->ragepro;
+ }
+ 
++/* The 3D Rage II+ (1002:4755): the GT-B that is neither the IIC nor the Pro.
++   A real RAGE II+DVD (rev 9Ah), probed register by register, keeps the VT's
++   field widths: X and the horizontal scissors 13 bits signed, Y and the
++   vertical ones 15, in the 2D engine, the 3D engine and the scaler alike. */
++static inline int
++mach64_rage2plus(const mach64_t *mach64)
++{
++    return (mach64->type == MACH64_GTB) && !mach64->rage2c && !mach64->ragepro;
++}
++
+ /* The command FIFO's entries. The II+ has 48, the IIC has 128; the Pro's
+    GUI_CNTL CMDFIFO_SIZE_MODE (1:0) makes it 192 (0, the default), 128 or 64
+    (the DRI driver's mach64_drv.h), and its Direct3D HAL waits for 128 free
+diff --git a/src/video/vid_ati_mach64_3d.c b/src/video/vid_ati_mach64_3d.c
+index 00044cb..4b78053 100644
+--- a/src/video/vid_ati_mach64_3d.c
++++ b/src/video/vid_ati_mach64_3d.c
+@@ -2156,6 +2156,45 @@ mach64_3d_trapezoid_clip_span(int lead, int trail, int fill_left_to_right, int s
+     return 1;
+ }
+ 
++/*
++ * The Rage II+ doesn't skip crossed edges: a row runs from the leading edge
++ * in the fill direction until it meets the trailing one, X wrapping at 13
++ * bits on the way (lead 0 with a trail of -16 or -4096 fills the whole
++ * scissor). The row's pieces inside the scissors, each with the X its
++ * interpolators count from: the lead, or the lead 8192 further on for the
++ * piece past the wrap.
++ */
++static int
++mach64_3d_crossed_spans(int lead, int trail, int fill_left_to_right, int sc_left, int sc_right, int first[2], int end[2],
++                        int from[2])
++{
++    int lo[2];
++    int hi[2];
++    int base[2];
++    int n = 0;
++
++    if (fill_left_to_right) {
++        lo[0] = lead, hi[0] = 4096, base[0] = lead;
++        lo[1] = -4096, hi[1] = trail, base[1] = lead - 8192;
++    } else {
++        lo[0] = -4096, hi[0] = lead + 1, base[0] = lead;
++        lo[1] = trail + 1, hi[1] = 4096, base[1] = lead + 8192;
++    }
++    for (int i = 0; i < 2; i++) {
++        if (lo[i] < sc_left)
++            lo[i] = sc_left;
++        if (hi[i] > (sc_right + 1))
++            hi[i] = sc_right + 1;
++        if (lo[i] < hi[i]) {
++            first[n] = lo[i];
++            end[n]   = hi[i];
++            from[n]  = base[i];
++            n++;
++        }
++    }
++    return n;
++}
++
+ /* The destination of a draw, with the scissors cut to it. */
+ typedef struct mach64_3d_dst_t {
+     uint32_t base;
+@@ -2191,9 +2230,14 @@ mach64_3d_dst_init(mach64_t *mach64, mach64_3d_dst_t *dst)
+     if (!dst->pitch)
+         return 0;
+ 
++    /* The II+ draws where its scissors say: X below 0 lands at the end of the
++       row above, X past the pitch at the start of the next, rows above 0
++       wrap through video memory. */
++    if (mach64_3d_rage2plus(mach64))
++        return 1;
+     if (dst->left < 0)
+         dst->left = 0;
+-    if ((dst->top < 0) && !mach64_3d_rage2plus(mach64))
++    if (dst->top < 0)
+         dst->top = 0;
+     if (dst->right >= dst->pitch)
+         dst->right = dst->pitch - 1;
+@@ -2618,6 +2662,7 @@ mach64_3d_draw_trapezoid(mach64_3d_t *ctx, uint32_t cmd)
+     int                  lead_dir   = (mach64->dst_cntl & DST_X_DIR) ? 1 : -1;
+     int                  trail_dir  = (mach64->dst_cntl & TRAIL_X_DIR) ? 1 : -1;
+     int                  fill_l2r   = !!(mach64->dst_cntl & TRAP_FILL_DIR);
++    int                  rage2plus  = mach64_3d_rage2plus(mach64);
+     int                  lead_zneg  = !!(mach64->dst_cntl & DST_BRES_SIGN);
+     int                  trail_zneg = !!(mach64->dst_cntl & TRAIL_BRES_SIGN);
+     uint32_t             z_off_pitch;
+@@ -2688,17 +2733,25 @@ mach64_3d_draw_trapezoid(mach64_3d_t *ctx, uint32_t cmd)
+     }
+ 
+     for (int i = 0; i < len; i++) {
+-        int first;
+-        int end;
++        int first[2];
++        int end[2];
++        int from[2] = { lead, lead };
++        int pieces  = 0;
+         int lead_steps;
+ 
+-        if ((y >= job.dst.top) && (y <= job.dst.bottom) && mach64_3d_trapezoid_clip_span(lead, trail, fill_l2r, job.dst.left, job.dst.right, &first, &end)) {
++        if ((y >= job.dst.top) && (y <= job.dst.bottom)) {
++            if (rage2plus && (fill_l2r ? (lead > trail) : (trail > lead)) && (job.dst.left <= job.dst.right))
++                pieces = mach64_3d_crossed_spans(lead, trail, fill_l2r, job.dst.left, job.dst.right, first, end, from);
++            else
++                pieces = mach64_3d_trapezoid_clip_span(lead, trail, fill_l2r, job.dst.left, job.dst.right, &first[0], &end[0]);
++        }
++        for (int piece = 0; piece < pieces; piece++) {
+             mach64_3d_row_t *row = &ctx->rows[job.nrows++];
+ 
+             row->y     = y;
+-            row->lead  = lead;
+-            row->first = first;
+-            row->end   = end;
++            row->lead  = from[piece];
++            row->first = first[piece];
++            row->end   = end[piece];
+             row->r     = p->r;
+             row->g     = p->g;
+             row->b     = p->b;
+@@ -2710,7 +2763,7 @@ mach64_3d_draw_trapezoid(mach64_3d_t *ctx, uint32_t cmd)
+             row->t     = p->t;
+             row->txi   = p->txi;
+             row->tyi   = p->tyi;
+-            batch += end - first;
++            batch += end[piece] - first[piece];
+             if (job.nrows == MACH64_3D_ROWS) {
+                 mach64_3d_draw_rows(ctx, &job, batch);
+                 job.nrows = 0;
+@@ -3409,11 +3462,17 @@ mach64_scaler_draw(mach64_3d_t *ctx)
+     int             dst_x      = mach64_3d_sign_extend(mach64->dst_y_x >> 16, 13);
+     int             dst_y      = mach64_3d_sign_extend(mach64->dst_y_x, 15);
+     int             dst_width  = (mach64->dst_height_width >> 16) & 0x1fff;
+-    int             dst_height = mach64->dst_height_width & 0x1fff;
++    /* The II+ takes the full 15-bit height, as the 2D engine does. */
++    int             dst_height = mach64->dst_height_width & (mach64_3d_rage2plus(mach64) ? 0x7fff : 0x1fff);
+     int             x_dir      = (mach64->dst_cntl & DST_X_DIR) ? 1 : -1;
+     int             y_dir      = (mach64->dst_cntl & DST_Y_DIR) ? 1 : -1;
+-    int             sc_left    = mach64_3d_sign_extend(mach64->sc_left_right, SC_X_BITS);
+-    int             sc_right   = mach64_3d_sign_extend(mach64->sc_left_right >> 16, SC_X_BITS);
++    /* The II+ scaler: 13-bit scissors, so TouchMaster II's SC_LEFT_RIGHT
++       1FFF3FFFh clips everything; negative X and Y are drawn (at the end of
++       the row above, rows above wrapping through video memory). */
++    int             rage2plus  = mach64_3d_rage2plus(mach64);
++    int             sc_bits    = rage2plus ? 13 : SC_X_BITS;
++    int             sc_left    = mach64_3d_sign_extend(mach64->sc_left_right, sc_bits);
++    int             sc_right   = mach64_3d_sign_extend(mach64->sc_left_right >> 16, sc_bits);
+     int             sc_top     = mach64_3d_sign_extend(mach64->sc_top_bottom, 15);
+     int             sc_bottom  = mach64_3d_sign_extend(mach64->sc_top_bottom >> 16, 15);
+     uint64_t        vram_size  = (uint64_t) mach64->vram_mask + 1;
+@@ -3459,7 +3518,7 @@ mach64_scaler_draw(mach64_3d_t *ctx)
+                 int64_t  addr;
+                 rgba_t   src;
+ 
+-                if ((x < 0) || (y < 0) || (x < sc_left) || (x > sc_right) || (y < sc_top) || (y > sc_bottom))
++                if ((!rage2plus && ((x < 0) || (y < 0))) || (x < sc_left) || (x > sc_right) || (y < sc_top) || (y > sc_bottom))
+                     continue;
+ 
+                 if (src_x < 0)
+@@ -3526,6 +3585,8 @@ mach64_scaler_draw(mach64_3d_t *ctx)
+                     inhibits = 0;
+                 }
+                 addr = (int64_t) dst_base + ((int64_t) y * dst_pitch + x) * dst_bpp;
++                if (rage2plus)
++                    addr &= (int64_t) mach64->vram_mask;
+                 if ((addr < 0) || (((uint64_t) addr + dst_bpp) > vram_size))
+                     continue;
+                 resid = idct ? mach64_idct_residual(mach64, dx, dy) : 0;
+@@ -3733,21 +3794,27 @@ mach64_3d_gui_stat(mach64_t *mach64)
+     int      busy = (used != 0);
+     int      dst_x;
+     int      dst_y;
++    int      shift;
++    int      sc_bits;
+ 
+     ret = ((used >= mach64_fifo_depth(mach64)) ? 0 : (mach64_fifo_depth(mach64) - used)) << 16;
+     if (busy || mach64->accel.busy)
+         ret |= 0x01; /* GUI_ACTIVE */
+ 
+-    dst_x = mach64_3d_sign_extend(mach64->dst_y_x >> 16, 13);
+-    dst_y = mach64_3d_sign_extend(mach64->dst_y_x, 15);
+-    if (dst_x < mach64_3d_sign_extend(mach64->sc_left_right, SC_X_BITS))
+-        ret |= 0x10; /* DSTX_LT_SCISSOR_LEFT */
+-    if (dst_x > mach64_3d_sign_extend(mach64->sc_left_right >> 16, SC_X_BITS))
+-        ret |= 0x20; /* DSTX_GT_SCISSOR_RIGHT */
++    /* On the II+ the flags are bits 8-11, as in the VT book, and compare
++       against 13-bit horizontal scissors. */
++    shift   = mach64_3d_rage2plus(mach64) ? 4 : 0;
++    sc_bits = mach64_3d_rage2plus(mach64) ? 13 : SC_X_BITS;
++    dst_x   = mach64_3d_sign_extend(mach64->dst_y_x >> 16, 13);
++    dst_y   = mach64_3d_sign_extend(mach64->dst_y_x, 15);
++    if (dst_x < mach64_3d_sign_extend(mach64->sc_left_right, sc_bits))
++        ret |= 0x10 << shift; /* DSTX_LT_SCISSOR_LEFT */
++    if (dst_x > mach64_3d_sign_extend(mach64->sc_left_right >> 16, sc_bits))
++        ret |= 0x20 << shift; /* DSTX_GT_SCISSOR_RIGHT */
+     if (dst_y < mach64_3d_sign_extend(mach64->sc_top_bottom, 15))
+-        ret |= 0x40; /* DSTY_LT_SCISSOR_TOP */
++        ret |= 0x40 << shift; /* DSTY_LT_SCISSOR_TOP */
+     if (dst_y > mach64_3d_sign_extend(mach64->sc_top_bottom >> 16, 15))
+-        ret |= 0x80; /* DSTY_GT_SCISSOR_BOTTOM */
++        ret |= 0x80 << shift; /* DSTY_GT_SCISSOR_BOTTOM */
+     return ret;
+ }
+ 
+@@ -3764,6 +3831,44 @@ mach64_3d_read(mach64_t *mach64, uint32_t addr, uint32_t *val)
+     uint32_t     reg  = addr & 0x3fc;
+     uint32_t     used = 0;
+ 
++    /* The II+ reads its packed coordinate registers as 0; the halves read
++       back only their fields' bits. */
++    if (mach64_3d_rage2plus(mach64)) {
++        switch (reg) {
++            case 0x10c: /* DST_Y_X */
++            case 0x118: /* DST_HEIGHT_WIDTH */
++            case 0x11c: /* DST_X_WIDTH */
++            case DST_Y_X_ALIAS:
++            case 0x2a8: /* SC_LEFT_RIGHT */
++            case 0x2b4: /* SC_TOP_BOTTOM */
++            case 0x2e8: /* DST_X_Y */
++            case 0x2ec: /* DST_WIDTH_HEIGHT */
++                mach64_3d_sync(ctx);
++                *val = 0;
++                return 1;
++            case 0x104: /* DST_X */
++                mach64_3d_sync(ctx);
++                *val = (mach64->dst_y_x >> 16) & 0x1fff;
++                return 1;
++            case 0x108: /* DST_Y */
++                mach64_3d_sync(ctx);
++                *val = mach64->dst_y_x & 0x7fff;
++                return 1;
++            case 0x2a0: /* SC_LEFT */
++            case 0x2a4: /* SC_RIGHT */
++                mach64_3d_sync(ctx);
++                *val = (mach64->sc_left_right >> ((reg == 0x2a4) ? 16 : 0)) & 0x1fff;
++                return 1;
++            case 0x2ac: /* SC_TOP */
++            case 0x2b0: /* SC_BOTTOM */
++                mach64_3d_sync(ctx);
++                *val = (mach64->sc_top_bottom >> ((reg == 0x2b0) ? 16 : 0)) & 0x7fff;
++                return 1;
++            default:
++                break;
++        }
++    }
++
+     switch (reg) {
+         case GUI_STAT:
+             *val = mach64_3d_gui_stat(mach64);
+diff --git a/src/video/vid_ati_mach64_accel.c b/src/video/vid_ati_mach64_accel.c
+index e29703a..f50fbc8 100644
+--- a/src/video/vid_ati_mach64_accel.c
++++ b/src/video/vid_ati_mach64_accel.c
+@@ -1034,9 +1034,11 @@ mach64_accel_common(mach64_t *mach64)
+     /* Scissors are signed: 13 bits across, 15 down (RRG 3-78..3-83). The
+        GT-B's are 14 bits across, as on the RAGE LT PRO (RRG-G03300 5-40): its
+        DP_SET_GUI_ENGINE opens them with SC_RIGHT 1FFFh (5-54), which as 13
+-       bits would be -1 and clip everything the Rage II+ driver draws. */
++       bits would be -1 and clip everything the Rage II+ driver draws. A real
++       Rage II+ has 13: SC_RIGHT 1FFFh clips a fill entirely, 2000h lets one
++       column through. */
+     {
+-        const int      sc_bits = (mach64->type >= MACH64_GTB) ? 14 : 13;
++        const int      sc_bits = ((mach64->type >= MACH64_GTB) && !mach64_rage2plus(mach64)) ? 14 : 13;
+         const uint32_t sc_mask = (1u << sc_bits) - 1;
+ 
+         mach64->accel.sc_left  = mach64_sext(mach64->sc_left_right & sc_mask, sc_bits);

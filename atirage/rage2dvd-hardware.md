@@ -1,8 +1,10 @@
-# RAGE II+DVD on real hardware (pcipoke, 2026-12-10)
+# RAGE II+DVD on real hardware (pcipoke, 2026-12-10 and 2026-12-16)
 
 What a real RAGE II+DVD PCI card showed in the pcipoke rig: board facts, power-on state, its BIOS init,
-what the Mac OS driver and the 3D extension do in MAME's `imacg3` (register trace), and the result of
-replaying the macrun suite's RAGE IIC streams on the card. pcipoke itself lives in its own repository;
+what the Mac OS driver and the 3D extension do in MAME's `imacg3` (register trace), the result of
+replaying the macrun suite's RAGE IIC streams on the card, the coordinate and scissor fields of the
+2D engine, the 3D engine and the front-end scaler, the 3D registers: what they keep and what a
+trapezoid leaves in them, both dither modes, what 3D writes to a pixel's alpha, blending and fog, Z, and which texel a pixel reads. pcipoke itself lives in its own repository;
 the run directories named here are under its `results/`.
 
 Tags: **[H]** measured on the card (pcipoke run named); **[E]** the card's BIOS POST run in an x86
@@ -83,7 +85,9 @@ trapezoids).
 - The extension writes HW_DEBUG ← 0x0B when it loads, as in macrun.
 - **macrun artefacts:** the extension read-modify-writes DAC_CNTL and CONFIG_STAT0. macrun's fake chip
   read them as 0, so its streams write DAC_CNTL 0x100/0xD00 and CONFIG_STAT0 0x04/0x24; on MAME DAC_CNTL
-  stays 0x80010102. Replaying those values on a card could change its memory type.
+  stays 0x80010102. Replaying those values on a card could change its memory type. What the driver
+  really does to them is in [rage-mac-suite-results.md](rage-mac-suite-results.md), "Palettes": bits ORed in
+  and put back, DAC_CNTL bits 8, 10, 11 kept set while textured triangles draw.
 - macrun's allocator starts at 3 MB of an 8 MB fake VRAM and never frees: back buffers, Z and textures
   sit between 3 and 4.4 MB.
 - RenderEnd's copy targets Y 6550, X 256 (macrun's fake window position, an open gap in its model).
@@ -101,12 +105,401 @@ registers, applies the driver's inherited state, replays, waits idle and reads b
   `failures.jsonl`. The crops (zlib-compressed raw pixels, one file per surface, named
   `macrun_<group>_<case>_<offset>_<x>_<y>_<w>x<h>_<bytes per pixel>.zlib`) are too large for the
   repository and are not included.
-- **One engine stall**, the same trapezoid in geom `edge_cases` and `edge_cases_tex`: triangle
-  (100,100)–(300,100)–(300,300), DST_Y_X (100,100), LEAD_ERR 0, LEAD_INC 0xC80, LEAD_DEC −0xC80 (45°),
-  TRAIL_ERR −1600, TRAIL_INC 0 (vertical), TRAIL_DEC −3200, DST_BRES_LNTH 0x812C80C8 (200 rows, trail X
-  300). The engine stops draining its FIFO; an engine reset recovers it. Zero increments alone don't do
-  it (other trapezoids with INC 0 complete; the driver sends 299 in the Scrapbook trace). Not checked
-  on a real RAGE IIC.
+- **No engine stall after all.** geom `edge_cases` and `edge_cases_tex` timed out on one triangle that
+  takes 820 ms to draw (see "Trapezoid walk"): the replay's 200 ms FIFO wait gave up and reset the
+  engine. Not checked on a real RAGE IIC.
+
+## Coordinate and scissor fields [H]
+
+pcipoke `device-tests/rage2_fields.py`, runs 20261216-090050 and 20261216-090502 (the 3D part rerun
+after a set-up fix, below); `tools/rage2_fields_report.py RUN` turns a run into tables. Each engine draws
+one small rectangle into a cleared ARGB1555 surface (pitch 64 pixels, at 2 MB), read back with 20 rows
+either side; registers are read back after writes that can't draw (write mask 0, ROP D, 3D off).
+
+The fields are the VT/3D RAGE guide's (RRG-G02700) and the RAGE PRO and Derivatives guide's
+(PRG-215R3): X and the horizontal scissors 13-bit signed, Y and the vertical ones 15-bit signed. The
+RAGE LT PRO guide's 14 bits across (RRG-G03300) don't apply to this chip.
+
+| Register (offset)                      | Fields as written                                 | Reads back     |
+|----------------------------------------|---------------------------------------------------|----------------|
+| DST_X (0x104)                          | 12:0, signed                                      | 12:0           |
+| DST_Y (0x108)                          | 14:0, signed                                      | 14:0           |
+| DST_Y_X (0x10C), DST_Y_X_ALIAS (0x134) | X 28:16, Y 14:0                                   | 0              |
+| DST_X_Y (0x2E8)                        | X 15:0, Y 31:16 (the same two registers)          | 0              |
+| DST_HEIGHT_WIDTH (0x118)               | width 28:16 (13 bits), height 14:0; starts a fill | 0              |
+| DST_X_WIDTH (0x11C)                    | not written here                                  | 0              |
+| DST_WIDTH_HEIGHT (0x2EC)               | width 15:0, height 31:16; starts a fill           | 0              |
+| SC_LEFT (0x2A0), SC_RIGHT (0x2A4)      | 12:0, signed                                      | 12:0           |
+| SC_LEFT_RIGHT (0x2A8)                  | left 12:0, right 28:16                            | 0              |
+| SC_TOP (0x2AC), SC_BOTTOM (0x2B0)      | 14:0, signed                                      | 14:0           |
+| SC_TOP_BOTTOM (0x2B4)                  | top 14:0, bottom 30:16                            | 0              |
+| DST_BRES_LNTH (0x120)                  | length 14:0; 3D: TRAIL_X 28:16 signed if bit 31   | 30:16 and 14:0 |
+
+- **The packed registers are write-only**: every one above reads 0, whatever was written; their
+  halves (DST_X, DST_Y, SC_LEFT ...) read back their fields' bits, unsigned.
+- **DST_BRES_LNTH** reads back bits 30:16 and 14:0 (bit 31 isn't kept; bit 15, DRAW_TRAP, wasn't
+  written in the readback). LEAD_BRES_LNTH (0x144) reads the same value. DST_WIDTH (0x110) reads its
+  bits 14:0 and DST_HEIGHT (0x114) its bits 30:16. After a trapezoid it holds TRAIL_X in 30:16 (the
+  value the trapezoid used: a write with bit 31 clear doesn't change it) and the row count in 14:0.
+- **Scissoring is the same in all three engines** (2D fill, 3D trapezoid, front-end scaler): a pixel
+  is drawn if SC_LEFT <= x <= SC_RIGHT and SC_TOP <= y <= SC_BOTTOM, as 13- and 15-bit signed
+  values. SC_RIGHT 0x0FFF draws, 0x1000 (−4096), 0x1FFF (−1) and 0x3FFF (−1) clip everything,
+  0x2000 (0) lets column 0 through; SC_LEFT 0x1008 (−4088) clips nothing; SC_BOTTOM 0x3FFF draws,
+  0x4000 (−16384) and 0x7FFF (−1) clip everything. Bits above a field are ignored (SC_RIGHT 0x8000 is 0).
+- **TouchMaster II's SC_LEFT_RIGHT 0x1FFF3FFF** (left −1, right −1) clips everything, scaler included.
+- **Nothing else clips.** A pixel's address is base + (y × pitch + x) × bytes per pixel with x and y
+  signed: X below 0 lands at the end of the row above, X past the pitch at the start of the next row,
+  rows above 0 before the surface, and addresses wrap through VRAM. The same in all three engines.
+- **Coordinates wrap at their widths**: X 0x2005 and 0x4005 draw at 5, X 0x1FFB is −5; Y 0x8005
+  draws on row 5, Y 0x7FFB is −5.
+- **Sizes**: a fill's width is 13 bits (0x2008 draws 8 columns, 2D and scaler), its height 15 bits
+  (0x2008 and 0x4008 rows both run on until the scissor); a trapezoid's length is 15 bits.
+- **GUI_STAT bits 8–11** are DST_X < SC_LEFT, DST_X > SC_RIGHT, DST_Y < SC_TOP and DST_Y >
+  SC_BOTTOM, compared continuously at the same widths: writing DST_Y_X or a scissor changes them, no
+  draw needed (byte 0x339 bits 0–3 in a byte read). All 2,646 cells of ten DST-against-scissor sweeps
+  (packed and single registers, DST_Y_X_ALIAS, DST_X_Y) fit 13/13 bits across and 15/15 down
+  exactly. After a draw they show where DST ended (a 16-row trapezoid ending at row 16 under a 0..15
+  scissor sets bit 11). Idle, GUI_STAT reads 0x00300000: bits 21:16 hold 0x30, 48 free FIFO entries.
+- **DST_X_Y (0x2E8) and DST_WIDTH_HEIGHT (0x2EC) exist** on this chip: DST_X_Y = 0x00020003 then
+  DST_WIDTH_HEIGHT = 0x00020004 fills 4 × 2 at (3, 2).
+
+Trapezoids (3D, both edges vertical: ERR −1, INC 0):
+
+- **They need the driver's source set-up.** With SRC_CNTL 0 and SRC_WIDTH1/HEIGHT1/WIDTH2/HEIGHT2
+  (0x190/0x194/0x1A8/0x1AC) 0, every trapezoid stalled before its first row (GUI_STAT 0x300001,
+  DST_BRES_LNTH as written; an engine reset clears it). With the Mac driver's SRC_CNTL 0x1024 and the
+  four sizes 1 they draw. Either one alone is enough (see "Trapezoid walk").
+- **A left-to-right fill draws [lead, trail)**: TRAIL_X 0x3F draws columns 0..62.
+- **TRAIL_X** is DST_BRES_LNTH 28:16, 13-bit signed, loaded when bit 31 is set; bits 30:29 are
+  ignored (0x2010 and 0x4010 draw to 16). With bit 31 clear the previous TRAIL_X is kept.
+- **Crossed edges aren't skipped.** Lead 0 with TRAIL_X −16, −4080 or −4096, filling left to right,
+  fills the whole scissor (0..63): the row runs right from the lead until X, wrapping at 13 bits,
+  reaches the trail; lead = trail draws nothing (see "Trapezoid walk"). [?] The wrapped part left of 0
+  (the scissor started at 0).
+- **Afterwards** DST_X is the lead edge and DST_Y the row after the last, rows cut by the scissor
+  included (Y 0 with 0x4008 rows leaves DST_Y 0x4008).
+- Aside: the macrun driver's Gouraud starts RED_START 0xFF0000, GREEN_START 0x7F8000, BLUE_START
+  0x3FC000 drew 0x7DE7..0x7E08 (red 31, green 15–16, blue 7–8, dithered): 255, 127.5 and 63.75 in one
+  fixed-point format with the integer at 23:16, not white.
+
+The front-end scaler, programmed after 86Box's model, draws: SCALE_3D_CNTL 0x40 (SCALE_3D_FCN 1),
+DP_SRC 0x500, DP_PIX_WIDTH 0x30030303 (ARGB1555 source and destination), SCALE_OFF 0x1C0, SCALE_WIDTH
+0x1DC, SCALE_HEIGHT 0x1E0, started by a DST_HEIGHT_WIDTH write. [?] The suite writes the pitch to both
+0x1EC and 0x350 and the increments to both 0x1F0/0x1F4 and 0x3C0/0x3CC (tiny, over a white source),
+so which of those the chip uses is open.
+
+## 3D registers [H]
+
+pcipoke `device-tests/rage2_3d_regs.py`, run 20261216-093741; `tools/rage2_3d_regs_report.py RUN` turns a
+run into tables.
+
+**Readback.** Each register written with all ones, 0xAAAAAAAA, 0x55555555 and 0, every register read
+after each write. Each reads back its kept bits as written (no sign extension); the four patterns agree
+with one mask everywhere.
+
+| Registers                                    | Bits kept                                               |
+|----------------------------------------------|---------------------------------------------------------|
+| DST_BRES_ERR/INC/DEC, TRAIL_BRES_ERR/INC/DEC | 17:0                                                    |
+| DST_CNTL                                     | 15:0 and 17 (bit 16 isn't kept)                         |
+| Z_OFF_PITCH                                  | 31:22, 19:0                                             |
+| Z_CNTL                                       | 8, 6:4, 2:0 (0x177)                                     |
+| TEX_0_OFF..TEX_10_OFF (0x1C0..0x1E8)         | 22:0                                                    |
+| S_/T_X_INC2, S_/T_Y_INC2, S_/T_XY_INC2       | 26:0                                                    |
+| S_/T_XINC_START, S_/T_Y_INC                  | 27:0                                                    |
+| S_START, T_START                             | 25:5                                                    |
+| TEX_SIZE_PITCH                               | 11:0                                                    |
+| RED/GREEN/BLUE/ALPHA _START, _X_INC, _Y_INC  | 24:4                                                    |
+| Z_START, Z_X_INC, Z_Y_INC                    | 28:0                                                    |
+| SCALE_PITCH, SCALE_X_INC, SCALE_Y_INC        | as S_Y_INC, RED_X_INC, GREEN_X_INC (the same registers) |
+| SCALE_VACC                                   | 24:4                                                    |
+| SCALE_3D_CNTL                                | 31:0                                                    |
+
+- **Three registers have two addresses**: SCALE_PITCH (0x1EC) is S_Y_INC (0x350), SCALE_X_INC (0x1F0)
+  is RED_X_INC (0x3C0), SCALE_Y_INC (0x1F4) is GREEN_X_INC (0x3CC). No other register changed with
+  any write.
+- **With SCALE_3D_FCN 0 the accumulators ignore writes**: RED/GREEN/BLUE/ALPHA/Z_START, S_START,
+  T_START, S_/T_XINC_START, S_/T_Y_INC (so SCALE_PITCH too) and SCALE_VACC keep what earlier draws
+  left in them. Increments, the second-order terms, texture offsets and edge terms take writes either
+  way. So SCALE_3D_CNTL has to be set before the starts are written.
+
+**Live registers after a trapezoid.** 22 shaded trapezoids (SCALE_3D_CNTL 0x2902C5, the driver's) with
+chosen edge terms and interpolators, every register read before the start write and after the
+trapezoid; the trailing edge vertical unless stated.
+
+- **The edges** walk like this in all 22 (vertical, ½ and 2 pixels a row, the 45° tie with BRES_SIGN
+  on and off, the lead going left, rows going up, a positive starting error, a sloped trail):
+  - before the first row, an edge whose DEC is negative steps while its error is > 0 (>= 0 without
+    its BRES_SIGN), adding DEC each step, without INC;
+  - each row is drawn, then each edge adds INC and steps while its error is > 0 (>= 0 without
+    BRES_SIGN), adding DEC;
+  - afterwards DST_X and DST_BRES_ERR hold the lead edge and its error, DST_BRES_LNTH 30:16 and
+    TRAIL_BRES_ERR the trailing edge, DST_Y the row after the last; INC and DEC are unchanged.
+
+  The pixel counts agree: steps before the first row move the first span.
+- **Colour, alpha and Z** end at start + rows × Y_INC + lead steps × X_INC, in all 22: one X_INC for
+  every lead step, before the first row included, whichever way the lead moves. The registers wrap
+  within their fields (RED_START 0xFF0000 plus 3 × 0x100000 reads 0x12F0000).
+- **Drawn colours and Z are clamped, not wrapped** (run 20261216-094503, `rage2_3d_st.py`
+  rage2_3d_overflow, down the rows and along a span with X_INC per pixel):
+  - below 0 draws 0: a red going 4, 0, −4, a blue going down by 1 a pixel past 0;
+  - past the top draws the top: a red 240 rising by 1 a pixel holds 31 (ARGB1555) from 255 on; a red
+    of 300 (0x12C0000) falling by 8 a pixel draws 31 until it passes 255, then falls smoothly; green
+    0x1000000 (256) draws 31; reds of 271 and 287 (0x10F0000, 0x11F0000) draw 31;
+  - but 0x1FF0000 (blue −1) draws 0. So with bit 24 set, 0x100 to at least 0x12C counts as too big
+    and 0x1FC, 0x1F8 and 0x1FF as negative. [?] Where between 0x12C and 0x1F8 the boundary is.
+  - Z (the Z buffer on, always passing): 65520 rising by 1 a pixel writes 0xFFFF from 65535 on; 4
+    falling by 1 writes 0 from 0 on; 65530 rising by 4 a row writes 0xFFFA, 0xFFFE, 0xFFFF.
+- **S and T only walk properly when texturing.** With SCALE_3D_FCN 2 (texture) every S/T register
+  steps as a second-order interpolator, in all six lead patterns: each row S_START += S_Y_INC, S_Y_INC +=
+  S_Y_INC2, S_XINC_START += S_XY_INC2; then for each lead step S_START += S_XINC_START, S_XINC_START +=
+  S_X_INC2, S_Y_INC += S_XY_INC2; T the same (run 20261216-094503, one S/T register set at a time).
+  With SCALE_3D_FCN 3 (shading), where nothing uses them:
+  - S_START, S_XINC_START and S_Y_INC never change;
+  - T steps as above for a row without lead steps and for a row whose lead steps left;
+  - in a row whose lead steps right once, T_START adds T_XINC_START *instead of* T_Y_INC, and gets the
+    row's second-order updates (T_Y_INC += T_Y_INC2, T_XINC_START += T_XY_INC2) but no X step's;
+  - in a row whose lead steps right twice (or two steps before the first row), T gets the row's step
+    and one X step, not two.
+
+  That explains the run 20261216-093741 numbers: a single right step after row k there left T_START
+  short of a plain Y walk by T_Y_INC − T_XINC_START, which with the values written was
+  0x10000 − (k − 1) × 0x100. [?] Three or more right steps in a row.
+- Aside: GUI_STAT reads 0x00300000 idle throughout.
+
+## Trapezoid walk [H]
+
+pcipoke `device-tests/rage2_stall.py`, runs 20261216-095323 and 20261216-095909;
+`tools/rage2_stall_report.py RUN`. GUI_STAT sampled every 10 ms by the agent itself for the timings.
+
+- **macrun's "stall" is a long draw.** geom `edge_cases` triangle phase at stream index 383 (an
+  triangle from (−4000, −3000), two trapezoids of 3,100 and 5,900 rows, drawing every row read back,
+  90..309) went idle after 820 ms. Replayed alone with a 300 ms timeout it
+  looked stuck (GUI_STAT 0x300101: busy, the walker's X left of the scissor); no other phase took long.
+- **The engine walks every pixel of every row**, inside the scissor or not, X wrapping at 13 bits, at
+  about 12.5–15 ns a pixel (75–80 million a second):
+
+| Trapezoid (ARGB1555, no Z)                          | Pixels walked | Idle after | Time a pixel |
+|-----------------------------------------------------|---------------|------------|--------------|
+| 1,000 rows crossed by one (8,191 a row, wrapping)   | 8.19 M        | 110 ms     | 13.4 ns      |
+| 4,000 rows crossed by one                           | 32.8 M        | 410 ms     | 12.5 ns      |
+| 1,000 rows of 4,095, all but 64 outside the scissor | 4.10 M        | 60 ms      | 14.7 ns      |
+| 4,000 rows of 32                                    | 0.13 M        | < 10 ms    | -            |
+
+  [?] Phase 383 walks about 32.6 million pixels by the rule below, which predicts about 0.42 s; it took
+  0.82 s. It has Z on (Z_CNTL 0x111) and the timings didn't; a Z read per walked pixel would double it.
+- **Edge errors are 18-bit and wrap.** Phase 383's edge terms are ±144,000 (lead DEC −0x23280, trail
+  INC 0x23280), outside the 18-bit range: the registers keep 0x1CD80 and 0x23280. Walking with ERR +=
+  INC and ERR += DEC taken modulo 2^18 (signed compares) reproduces the card's end state exactly
+  (DST_X 0x944, DST_BRES_ERR 0x336E0, TRAIL_BRES_ERR 0x3E0C1, DST_Y 6000); in effect the driver's
+  out-of-range terms still work because the sums wrap back.
+- **The walk rule** ("3D registers", Live) holds over 200 rows: the 45-degree triangle from (100, 100)
+  to a trail at X 300 (stream index 410) and 16 variants (row counts 1 to 201, BRES_SIGN or
+  TRAIL_BRES_SIGN clear, a 44-degree lead, lead ERR −1, trail INC 1, trail ERR +1600, trail X 299 and
+  301, Z off) draw exactly the spans [lead, trail) the rule gives, row for row.
+- **Edges that meet and cross** (45-degree lead from X 8 to a vertical trail at X 40): the row where
+  lead = trail draws nothing; each row after it draws everything but [trail, lead) (the span from the
+  lead rightwards, wrapping at 13 bits, to the trail), cut by the scissor.
+- **lead = trail** from the start: nothing drawn, every row.
+- **Set-up:** SRC_CNTL 0x1024 with the source sizes 0, or SRC_CNTL 0 with the sizes 1, each draws; with
+  neither the trapezoid never starts (fields section).
+
+## Dithering [H]
+
+pcipoke `device-tests/rage2_dither.py`, run 20261216-100748; `tools/rage2_dither_report.py RUN`. Flat and
+ramped shaded trapezoids, both edges vertical, at ARGB1555 and RGB565; 40 cases, every pixel explained
+by the rules below.
+
+Both dither modes quantize the same value. With v the 8-bit integer part of the component (the
+interpolator's fraction is dropped):
+
+- 5-bit channels: M = 2v − (v >> 4) + (v >> 7); ARGB1555 green only: M − 1 where v bit 3 is set and
+  bit 6 clear. RGB565 red and blue use the plain M.
+- RGB565 green, 6 bits: M = 4v − (v >> 4) + (v >> 6).
+- q = min(top level, (M + e) >> 4), e from 0 to 15 as below.
+
+**Ordered** (SCALE_3D_CNTL DITHER_EN and SCALE_DITHER): e is the rank at (X mod 4, Y mod 8) of the
+Rage Pro's table, in engine coordinates (rows {15, 7, 13, 5}, {3, 11, 1, 9}, {12, 4, 14, 6},
+{0, 8, 2, 10}, {13, 5, 15, 7}, {1, 9, 3, 11}, {14, 6, 12, 4}, {2, 10, 0, 8}). Every v from 0 to 255 in
+every cell, all three channels, at both formats: 100%. RGB565 is now measured, not assumed.
+
+**Error diffusion** (DITHER_EN, SCALE_DITHER clear: the Mac OS driver's usual mode): e is an
+accumulator of M's low 4 bits along the span. Per channel, it starts at 0 at the span's lead pixel and
+runs in the fill direction; per pixel s = M + e, q = min(top, s >> 4), e = s & 15.
+
+- It restarts with every span, so every row of a trapezoid starts afresh and DITHER_INIT (bit 3)
+  changes nothing; the pattern follows the span start, not X (the same row started at X 0, 1, 2, 3 and
+  16 is identical relative to its start); right to left it runs from the lead on the right.
+- It's deterministic: the same row drawn three times, once after an engine reset, is identical.
+- Examples, v the same in every pixel: 0x44 (M 132: 8 + 4/16) draws level 9 every fourth pixel from the
+  fourth on, 8 elsewhere; 0x47 (M 138: 8 + 10/16) draws 8, 9, 8, 9, 9, 8, 9, 9 repeating.
+- This replaces the macrun analysis's "truncation plus noise" (rage2dvd-86box.md, "Error diffusion"):
+  the mean is truncation of M/16, half a level below v/8 on average, and the ±1 moves are the carries.
+  [?] Not yet checked against the macrun triangles' own surfaces.
+
+**No dither** (DITHER_EN clear): q = v >> 3 (v >> 2 for RGB565 green). [?] ROUND_EN.
+
+**Blending re-dithers.** The destination is expanded to 8 bits by bit replication (L → (L << 3) | (L >> 2),
+6 bits (L << 2) | (L >> 4)), blended, and quantized like any other pixel. A blend that leaves the
+colour unchanged (black added, or source alpha 0 with SRCALPHA / INVSRCALPHA) leaves level L where q of
+its expansion says, L or L ± 1, in either dither mode; with dither off it stays. Every channel value of
+the 12 cases matches (36,864); expanding with a plain shift instead matches 71%.
+
+## Alpha writes [H]
+
+pcipoke `device-tests/rage2_alpha.py`, run 20261216-101734; `tools/rage2_alpha_report.py RUN [--rows
+CASE]`. A 64 × 8 destination filled (2D) with a background whose alpha is clear or set (ARGB1555 0x1CE7 /
+0x9CE7, ARGB8888 0x00383838 / 0xAA383838), then eight one-row shaded trapezoids, colour (0x80, 0x40,
+0x20), no dither, with ALPHA_START 0, 127, 128, 255, 127.5, 255.5 and two ramps of 4 a pixel (0..252,
+2..254). Every SCALE_3D_CNTL set-up: no blending, diffusion dither, blends ONE/ZERO, ZERO/ONE,
+SRCALPHA/INVSRCALPHA, factor codes 6/7, fog; and textured with a uniform ARGB1555 texture whose alpha bit is
+clear or set, under TEX_MAP_AEN with and without TEX_AMASK_AEN / TEX_AMASK_MODE, neither, and TEX_MAP_AEN
+with SRCALPHA blending.
+
+- **Every pixel 3D writes has alpha 0**: the ARGB1555 bit clear, the ARGB8888 byte 0x00, whatever the
+  iterator (0 to 255, ramps included), the background's alpha, the blend, dithering, fog or the texel's
+  alpha. Nothing is kept from the destination: blending ZERO/ONE over an alpha-set background rewrites
+  every pixel with the background's colour and alpha 0 (0x9CE7 → 0x1CE7, 0xAA383838 → 0x00383838).
+  DP_WRITE_MASK was all ones. 2D fills keep bit 15 and the alpha byte (the backgrounds read back as
+  filled).
+- **Alpha still works as a factor.** SRCALPHA blending follows the iterator (row 0 leaves the colour,
+  rows 255 and 255.5 give the source colour), and with TEX_MAP_AEN the texel's alpha bit (alpha 0 or
+  255) replaces it. TEX_AMASK_AEN drops a pixel whose texel alpha bit is 0 (the background stays, alpha
+  included); with TEX_AMASK_MODE as well it draws. Without TEX_MAP_AEN the texel's alpha does nothing.
+- **Factor codes 6 and 7** (the Rage Pro's DSTALPHA / INVDSTALPHA) don't read destination alpha: the
+  same pixels over alpha clear and set. They're bitwise, see "Blending and fog".
+- **Fog (ALPHA_FOG_EN 2) drew 0** (black, alpha 0) on every row because these cases had both blend
+  factors ZERO: fog is a blend with the fog colour, see "Blending and fog".
+- **Alpha 127 and 128 blend the same**: the card's product, see "Blending and fog".
+- **There is no ARGB4444 destination**: DP_PIX_WIDTH destination 15 stalls the 3D engine (all 14 cases;
+  an engine reset clears it).
+
+## Blending and fog [H]
+
+pcipoke `device-tests/rage2_blend.py`, run 20261216-103847; `tools/rage2_blend_report.py RUN`. ARGB8888
+destination (no dithering), background d = X in every channel (a 3D ramp), one blended trapezoid over it
+with a constant source colour and alpha stepping down the rows: every (d, alpha) for three source values
+with single terms, the usual pairs, ONE/ONE and fog (16 cases), and every source x destination factor code
+pair at 16 alphas (64 cases). All 3,932,160 channel values fit:
+
+- **out = min(255, T(s, Fsrc) + T(d, Fdst))**: two products, each rounded on its own, added, saturated.
+  The measured single terms added give the SRCALPHA/INVSRCALPHA case exactly.
+- **T(x, f)**, a colour x scaled by a factor f, is not x·f/255 by any common rounding: every entry is
+  (x (f + 1)) >> 8 or one below it (10,560 of 65,536 below). It's exactly (x (f + 1)) >> 8 when x is a
+  multiple of 8 (and x = 1, 2, 4, 129, 130, 132), or f < 16, f's low nibble is 15, or f is 128..143;
+  T(x, 255) = x, T(x, 0) = 0; not symmetric. No closed form found (truncated-multiplier and nibble-split
+  forms reach 89%); the table is [rage2dvd-blend-product.txt](rage2dvd-blend-product.txt). So alpha 127
+  and 128 scale a colour the same way for 192 of the 256 colours (T(x, 127) = T(x, 128)).
+- **Factors** (ALPHA_BLEND_SRC 18:16, ALPHA_BLEND_DST 21:19), "other" being the other side's colour
+  channel and a the alpha iterator's integer (or the texel's alpha, see "Alpha writes"):
+  0 zero, 1 one (255), 2 other, 3 255 − other, 4 a, 5 255 − a, **6 a OR other, 7 255 − (a AND other)**
+  (bitwise; no destination alpha is read).
+- **Fog (ALPHA_FOG_EN 2) is the same blend with the fog colour, DP_FRGD_CLR, in place of the destination**:
+  min(255, T(s, Fsrc) + T(fog, Ffog)), the factors taken from the same fields, "other" for the source
+  being the fog colour. The destination isn't read. The Mac driver fogs with SRCALPHA/INVSRCALPHA
+  (SCALE_3D_CNTL 0x012C12C5 and the like) and DP_FRGD_CLR the fog colour (0xFFFFFFFF, 0xFF4C99E6, ...).
+
+## Z per pixel [H]
+
+pcipoke `device-tests/rage2_z.py`, run 20261216-142008; `tools/rage2_z_report.py RUN [--rows CASE]`. One
+trapezoid a case with the Z buffer written at every pixel (Z_CNTL 0x171: test ALWAYS), shaded
+(SCALE_3D_CNTL 0x2902C5), textured (0x51290285, a uniform texture with its alpha bit set) and textured with
+S and T moving; nine lead patterns (vertical, one or two steps right, half a pixel a row, steps left, steps
+before the first row, slopes over 6 and 8 rows) and three Z sets (whole, fractional and negative
+increments); 81 cases.
+
+- **Every Z value is the plane, truncated**: Z_START + row × Z_Y_INC + (x − DST_Y_X's X) × s × Z_X_INC,
+  s = +1 with DST_CNTL bit 0 set and −1 without, the integer part of the S.16.12 field. 8,226 of 8,226
+  pixels; rounding instead gives 4,236. A lead step counts as one Z_X_INC (in its direction), steps
+  before the first row included.
+- **Texturing changes nothing**: shaded, textured and S/T-moving cases write the same pixels and the same
+  values. (Unlike S/T, which walk properly only while texturing; see "3D registers".)
+
+## Texturing: addressing, mip level, palette [H]
+
+pcipoke `device-tests/rage2_tex.py`, runs 20261216-143152, -143627, -144036 and -144810;
+`tools/rage2_tex_report.py RUN [--rows CASE]`. Textures whose texels encode their own coordinates (or a
+palette index), CPU-written to VRAM, point sampled onto an ARGB8888 surface without dithering, so each
+pixel names the texel it read. Filtering is in the next section.
+
+**Addressing** (mip maps off; 32 × 32, 32 × 8 and 8 × 32 ARGB1555 maps; 24,576 of 24,576 pixels):
+
+- The whole map is 2^26 in S and T whatever its size. With s = log2 of the larger side,
+  u = (S >> (26 − s)) & (width − 1), v = (T >> (26 − s)) & (height − 1): the texel holding the
+  coordinate, wrapping at the edges, for negative S too. A map of 2^k is read from TEX_k_OFF.
+- **S/T stepping** (runs 20261216-152459 and -154900, `rage2_tex_st`, 17 cases, every pixel of each
+  fitted by one walk). Write m(v) for v without its low 5 bits (v & ~31, two's complement, so a negative
+  value rounds down, not toward zero):
+  - Each step along a span adds m(XI), then XI += X_INC2. XI starts each row at that row's XINC.
+  - Each row adds m(YI) to the row's S, then YI += Y_INC2 and XINC += XY_INC2.
+  - S starts at START (bits 25:5), XINC at XINC_START, YI at Y_INC. T likewise.
+  - So only the **first-order increments lose their low 5 bits, at every step**. The second-order terms
+    X_INC2, Y_INC2 and XY_INC2 keep theirs and carry them into XI, YI and XINC, whose low bits are
+    dropped only where they are added. The registers keep all bits (27:0 and 26:0).
+  - Right to left (DST_X_DIR clear), the span counts from the lead pixel in the same way.
+  - A second trapezoid drawn straight after, with no new S/T writes, carries on from where the first
+    left S, XINC and YI.
+  - In size: dropping the low bits moves an edge by one pixel at most over a 64-pixel span (an
+    increment of T32/7 + 5 crosses each texel boundary one pixel later than its full value says).
+
+**Mip level** (a 64 × 64 chain of 7 levels, point sampling, 38 cases):
+
+- The level is the largest L with step ≥ 9/8 × 2^(L − 1) level-0 texels, at most the chain's last:
+  level 1 from 1.125 texels a pixel, 2 from 2.25, 3 from 4.5, 4 from 9. Ramps along S, along T and down
+  the rows cross at exactly those values.
+- The step is the largest of the four: S and T along X (the step out of the pixel, XINC_START + k ×
+  X_INC2, so the level changes along a quadratic span) and S and T down the rows (the row's Y_INC). Not
+  a vector length and not a sum.
+- At the chosen level the texel is the addressing rule's, every pixel.
+
+**CL8 palette** (16 × 16 texture of indices 0..255, palette entry i = (i, 255 − i, i XOR 0x5A)):
+
+- **The texture palette is the DAC's palette, the screen's.** Loaded through the DAC ports (index at
+  block 0 + 0xC0, data at 0xC1) or through TEX_PALETTE (0x37C, index << 24 | RGB, with DAC_CNTL bits 8,
+  10 and 11 set as the Mac driver writes it), the same 256 entries come back from the DAC's read port and
+  colour the texture. So a CL8 draw's palette is what the screen shows (ATI's SDK warns that palette
+  loads disturb the display).
+- **The index counts only while DAC_CNTL bit 11 is set during the draw.** Without it every texel draws
+  one fixed entry whatever the texture holds: 209 with bit 8 set or nothing, 1 with bit 10 alone [?].
+  Bits 8 and 10 make no difference to a draw with bit 11 set.
+- Entries are 8 bits and the texture reads all 8, with the DAC in 6- or 8-bit mode (DAC_CNTL bit 8); a
+  6-bit read shows the top 6 bits, and a byte written through the DAC ports in 6-bit mode is stored as
+  its low 6 bits shifted up (seen on one entry, the fixed one, run 20261216-144036).
+- TEX_PALETTE reads back 0, and alone (no DAC_CNTL bits during the write) it changed nothing that a
+  draw showed [?: the draws lacked bit 11 too]. CONFIG_STAT0 bit 5, which the Mac driver sets around
+  its first load, makes no difference.
+- The Mac driver's sequence for the chips it supports (RAGE II 0x201–0x205, IIC, LT; see
+  [rage-mac-suite-results.md](rage-mac-suite-results.md), "Palettes") keeps bits 8, 10 and 11 set while
+  it draws; the Windows driver loads through the DAC ports with bit 8 set and bit 11 clear.
+
+## Texturing: filtering and blending between levels [H]
+
+pcipoke `device-tests/rage2_tex.py` (`rage2_tex_filter`, `rage2_tex_mipblend`), runs 20261216-150641 and
+-151005. A 32 × 32 ARGB1555 texture whose red is 0 or full by u's parity and green by v's (so red reads
+the U weight and green the V weight; blue, full where both are odd, their product), magnified 256 times so
+every 1/256 of a texel shows; a 7-level chain of flat-coloured levels with the step rising along a row.
+
+- **Bilinear**: the coordinate is taken half a texel back, the texel pair is (S >> shift) and the next,
+  and only **3 bits** of the fraction count (eighths of a texel, truncated): f = eighths × 32, each lerp
+  (a(256 − f) + b f + 128) >> 8, along U and then V. 65,536 of 65,536 pixels in all three channels,
+  magnified 256 and 1024 times and minified (2 + 1/256 texels a pixel); wraps like point sampling.
+- **When it filters**: BILINEAR_TEX_EN (SCALE_3D_CNTL bit 25) filters only while magnifying, TEX_BLEND_FCN
+  2 (bits 27:26) only while minifying; with FCN 2 alone a magnified texture is point sampled.
+  Magnification ends at a step of exactly 1.0 level-0 texels a pixel (0.998 is filtered, 1.0 isn't), so
+  between 1.0 and the level-1 threshold (1.125, see the previous section) the largest map is minified.
+- **The alpha mask while filtering** (TEX_MAP_AEN, TEX_AMASK_AEN): a pixel is dropped exactly when the
+  texel *holding* its coordinate (the point-sampling texel, no half-texel offset) has its alpha bit
+  clear; the pixels drawn are filtered as usual, the masked texel's colour included. NEAREST_TEX_VIS
+  (bit 9) makes no difference here.
+- **TEX_BLEND_FCN 0 and 2** take the level by the 9/8 rule (previous section).
+- **TEX_BLEND_FCN 1** blends the nearest texels of level L = floor(log2 step) and L + 1. With k the eighth
+  of the octave the step is in (k = floor(8 (step − 2^L) / 2^L)), level L + 1 weighs W = 32k − 16 out of
+  256 for k ≥ 1 and 0 for k = 0 (constant within each eighth); the colour is level L's lerped towards
+  level L + 1's by W, rounded (255 → 239, 207, 175, 143, 112, 80, 48, then level L + 1 at the next power
+  of two). BILINEAR_TEX_EN changes nothing on these flat levels. The texel's alpha is untouched.
+- **TEX_BLEND_FCN 3** draws level L = floor(log2 step) (no 9/8 bias) with the texel's alpha replaced by
+  (256 − W) & 0xFF, W as for FCN 1: 0 in the first eighth of the octave, then 240, 208, 176, 144, 112,
+  80, 48 (read through SRCALPHA blending over black and the product table of "Blending and fog"; the
+  same with or without TEX_MAP_AEN). With 3D writing alpha 0 it only shows through blending.
 
 ## For MAME (and 86Box)
 
@@ -115,27 +508,54 @@ registers, applies the driver's inherited state, replays, waits idle and reads b
 - PLL index wraps at 16 on the II+DVD.
 - GEN_TEST_CNTL bit 3 and DAC_CNTL bits 26:24 are read-only on this card.
 - Engine addresses past the end of VRAM wrap.
-- The engine can stall on the trapezoid above; an emulator can't, so a replay there will differ from the
-  card for those two cases.
+- Texturing (above): first-order S/T increments without their low 5 bits at every step, second-order
+  terms in full; the 9/8 level rule; CL8 through the DAC
+  palette, indexed only while DAC_CNTL bit 11 is set; bilinear with a 3-bit fraction; the alpha mask from
+  the point-sampling texel; FCN 1 and FCN 3 in eighths of an octave.
+- Z per pixel (above): the plane, truncated, whatever the mode.
+- Blending and fog (above): two products from the measured table, added and saturated; codes 6/7
+  bitwise; fog is the blend with DP_FRGD_CLR as the destination.
+- Alpha writes (above): 3D writes alpha 0, always; alpha is only a blend factor (iterator or texel)
+  and, with TEX_AMASK_AEN, a pixel mask. No ARGB4444 destination.
+- Dithering (above): one quantizer, M(v) plus the ordered rank or a per-span 4-bit carry; blending
+  re-dithers.
+- A trapezoid takes time on the card (every pixel walked, about 13 ns each): a huge off-screen triangle
+  keeps GUI_STAT busy for most of a second. Edge errors wrap at 18 bits.
 - From the replay against 86Box (see [rage2dvd-86box.md](rage2dvd-86box.md), "Leads followed"), each
   confirmed on the card's surfaces: the 3D engine's horizontal scissors are 13 bits signed (SC_RIGHT
   0x1FFF clips everything); Y (DST_Y_X, SC_TOP_BOTTOM) is 15 bits signed and rows above 0 still draw,
   their addresses wrapping through VRAM; 3D writes 0 to the alpha bit of 1555 pixels and the alpha
   byte of 8888 ones. [?] The scissor width may differ on the RAGE IIC.
+- Coordinates and scissors (above): 13 bits signed across, 15 down, in the 2D engine, the 3D engine
+  and the scaler; no clipping to the surface's rows; the packed registers read 0; GUI_STAT's scissor
+  flags at bits 8–11.
+- 3D registers (above): masks, three registers at two addresses, accumulators that ignore writes
+  while SCALE_3D_FCN is 0, the edge walk, linear colour/alpha/Z stepping that saturates on the way to
+  the pixel, drawn colours and Z clamped (not wrapped) at both ends, S/T walked properly only when
+  texturing.
 - MAME's atirage has no 3D; the replay has been compared with 86Box instead, see [rage2dvd-86box.md](rage2dvd-86box.md).
 
 ## Open
 
-- What triggers the stall: a probe varying LEAD_ERR (0 / −1), TRAIL_INC (0 / not), TRAIL_ERR's sign and
-  whether the edges meet on the last row. Both DECs are negative, so it isn't a walker that can't
-  finish. The lead's error is exactly 0 on every row (an exact 45° edge), so the zero-error tie decides
-  every row: with DST_BRES_SIGN set (DST_CNTL 0x8822) as 86Box resolves it, the lead steps once a row
-  and reaches the trail only after the last row; resolved the other way it steps twice and crosses the
-  trail near row 100, crossed edges being a case 86Box skips outright. Add to the probe: the same
-  trapezoid cut to 100 rows, DST_BRES_SIGN clear, and a 44° lead (error never 0).
-- The scissor width of the 2D engine on the II+DVD (86Box: 14 bits on the GT-B, after the RAGE LT PRO
-  guide), and whether the front-end scaler is scissored at all: fills with SC_RIGHT at 0x0FFF, 0x1000,
-  0x1FFF, 0x2000 and 0x3FFF, through the 2D engine, a 3D trapezoid and the scaler. The same on a RAGE
-  IIC would settle 86Box's TouchMaster II inference (see rage2dvd-86box.md).
+- ~~What triggers the stall.~~ Done: a long draw, see "Trapezoid walk".
+- ~~Fog's colour; the blend arithmetic; factor codes 6 and 7.~~ Done, see "Blending and fog".
+- A closed form for the blend product T(x, f) (the measured table is exact).
+- Texturing: DAC_CNTL bit 10 (a fixed entry 1 without bit 11); TEX_PALETTE writes without the DAC_CNTL
+  bits; filtering of CL8 and of non-square maps (not tested); trilinear over a real two-pass draw; whether
+  the mip level's step is the increment with or without its low 5 bits (the level tests used clean steps).
+- Blending into 16 bpp: presumably the destination expanded by bit replication (as in "Dithering"),
+  T, then the dither; not yet checked beyond the equal-destination cases.
+- The diffusion rule against the macrun triangles' surfaces (Gouraud, fractional interpolators).
+- Whether Z doubles the time a walked pixel takes (phase 383: 0.82 s against 0.42 s predicted).
+- ~~The scissor width of the 2D engine and whether the scaler is scissored.~~ Done: 13 bits, and
+  scissored, see "Coordinate and scissor fields". The same suite on a PCI RAGE IIC (4756h) would settle
+  86Box's TouchMaster II inference (see rage2dvd-86box.md).
+- Trapezoids: the wrapped part of a crossed row left of 0 (lead = trail and the source set-up are
+  done, see "Trapezoid walk").
+- The scaler: which of the duplicated pitch and increment addresses it reads.
+- DST_X/DST_Y after a 2D fill (the first run read the packed DST_Y_X, which reads 0).
+- ~~S/T in a shaded trapezoid; colours below 0; Z past its range.~~ Done, see "3D registers".
+- Where a colour value with bit 24 set turns from "too big" (0x100..0x12C draw 255) to "negative"
+  (0x1F8..0x1FF draw 0), and the same for Z with bit 16 of its integer.
 - ~~Compare run 20261210-135737 with 86Box's mach64 3D on the same streams.~~ Done: [rage2dvd-86box.md](rage2dvd-86box.md).
 - cifrun (Windows ATI3DCIF, which accepts 0x4755) only if the results point at a IIC vs II+DVD difference.

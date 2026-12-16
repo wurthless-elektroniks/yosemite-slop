@@ -5,8 +5,11 @@ The macrun RAGE IIC streams that ran on the real RAGE II+DVD (pcipoke run 202612
 surfaces compared with what the card drew. Also: what the comparison taught about the RAGE II's
 dithering, and how to do this kind of analysis again.
 
-Tags: **[H]** the card (run 20261210-135737); **[86]** 86Box master at fc2e44d1c (9dde9d77c in "Leads
-followed"), its mach64 3D engine (`vid_ati_mach64_3d.c`) unchanged unless stated; **[A]** analysis of the card's pixels against 86Box's
+Tags: **[H]** the card (run 20261210-135737; the field-width runs in "Field widths"; run 20261216-100748
+for the 2026-12-16 dither sections; run 20261216-101734 in "Alpha writes"; run 20261216-103847 in
+"Blending and fog"; run 20261216-142008 in "Z values";
+runs 20261216-143152 to -151005 in "Texturing"); **[86]** 86Box
+master at fc2e44d1c (9dde9d77c in "Leads followed", ed0ff7fb6 in "Field widths", "3D registers" and "Trapezoid walk"), its mach64 3D engine (`vid_ati_mach64_3d.c`) unchanged unless stated; **[A]** analysis of the card's pixels against 86Box's
 pre-dither colour for the same pixel (scripts below); **[?]** unconfirmed.
 
 ## The comparison
@@ -15,7 +18,8 @@ The first 86Box patches here are against 86Box master **fc2e44d1c320b24c26abcdbc
 Only offer the color scheme option on Linux from Qt 6.10 on [skip ci]"), the later ones against
 **9dde9d77cfe0fae3550829cf2c5155097765db5e** (see "Leads followed"); each patch file names its base in
 its first lines. They are in [86box-patches/](86box-patches/) (the suite, the dither change and its
-tests, the card's differences; independent of each other) and
+tests, the card's differences: independent of each other; the field widths, on top of the card's
+differences, against ed0ff7fb6) and
 [rage2dvd-86box-scripts/](rage2dvd-86box-scripts/) (analysis hooks, applied after the suite patch).
 `mach64-macrun-tests.patch` applies to both bases.
 
@@ -79,8 +83,10 @@ tests, the card's differences; independent of each other) and
   - `tags/int107=0`: 86Box draws 23,280 pixels the card leaves empty. Followed: 13-bit scissors.
   - 1555 alpha bit: in `init` and `prims/render_rects`, 86Box writes 0xFC00 where the card writes 0x7800
     (86Box sets bit 15 and the top red bit). Followed: the alpha bit is written as 0.
-  - Open: `multitex2`, large coverage differences both ways.
-  - Open: 445 Z surfaces differ in value, none in coverage.
+  - ~~Open: `multitex2`, large coverage differences both ways.~~ Followed 2026-12-16: the alpha mask
+    under filtering and the S/T low bits (see "Texturing").
+  - ~~Open: 445 Z surfaces differ in value, none in coverage.~~ Followed 2026-12-16: no Z arithmetic
+    difference; the alpha mask kills different textured pixels (see "Z values").
 
 With the dither change (`86box-patches/mach64-rage2-dither.patch`): 122 identical. Only the groups
 marked * change; the rest are as above.
@@ -164,9 +170,12 @@ Caveats:
   the machine may have shipped with a Rage Pro. (The display server versions 86Box names, 2.03 and
   3.0x, look like Midway's PC-based TouchMaster Infinity of 1999, not the earlier PCB TouchMasters.)
   The streams here are the IIC's replayed on a II+DVD; the patch keeps 14 bits on the IIC until that's
-  measured.
-- [?] Only 3D trapezoids are measured. 86Box gives the GT-B's 2D engine 14-bit scissors (after the RAGE
-  LT PRO guide); the II+DVD's 2D width is unmeasured.
+  measured. Since measured on the II+DVD (2026-12-16, "Field widths" below): its scaler is scissored,
+  at 13 bits, and 0x1FFF3FFF blanks it. So if TouchMaster II showed anything on real hardware, its
+  chip's scissors differ from the II+DVD's: a IIC's, or a Rage Pro's (unmeasured too). Only that chip
+  in pcipoke can tell.
+- ~~[?] Only 3D trapezoids are measured; the II+DVD's 2D width is unmeasured.~~ Measured 2026-12-16:
+  13 bits, as in 3D, see "Field widths".
 - The suite counts a 0 pixel as not drawn, so a black pixel now written as 0x0000 rather than 0x8000
   moves between "colour" and "coverage": the small coverage changes in `fog3`, `glblend`, `multitex`,
   `multitex2` and `tex` below are that, not new coverage differences.
@@ -201,6 +210,212 @@ identical. Groups marked * change against the dither-change table above.
 - `Mach64.3D`'s expectations aren't updated for the patch: with it, 9,894 checks fail (most from its
   8888 test surfaces expecting the interpolated alpha). It documents the card; it isn't for upstream as
   it stands.
+
+## Field widths (2026-12-16) [H] [86]
+
+pcipoke's `rage2_fields` suite (runs 20261216-090050 and 20261216-090502) measured the card's
+coordinate and scissor fields directly, by register readback, GUI_STAT's scissor flags and small draws
+through each engine; what the card does is in [rage2dvd-hardware.md](rage2dvd-hardware.md),
+"Coordinate and scissor fields". Against 86Box master ed0ff7fb6, which no `mach64` commit since
+fc2e44d1c touches here:
+
+| Behaviour                              | RAGE II+DVD                                      | 86Box (GT-B)                                         |
+|----------------------------------------|--------------------------------------------------|------------------------------------------------------|
+| 2D horizontal scissors                 | 13-bit signed                                    | 14 bits (`vid_ati_mach64_accel.c`, after the LT PRO) |
+| 3D horizontal scissors                 | 13-bit signed                                    | 14 bits (`SC_X_BITS`; 13 with the card patch)        |
+| Scaler horizontal scissors             | 13-bit signed                                    | 14 bits (`SC_X_BITS`)                                |
+| Scaler at x < 0 or y < 0               | drawn: end of the row above, before the surface  | dropped, whatever the scissors                       |
+| Scaler height                          | 15 bits                                          | 13 bits (`dst_height_width & 0x1fff`)                |
+| 3D outside the row                     | drawn: row above (x < 0), next row (past pitch)  | scissors cut to 0..pitch−1                           |
+| Crossed trapezoid edges                | the row runs on from the lead, X wrapping        | skipped                                              |
+| GUI_STAT scissor flags, dword read     | bits 8–11, 13-bit scissors                       | bits 4–7, 14-bit (`mach64_3d_gui_stat`)              |
+| Packed registers' readback             | 0 (DST_Y_X, SC_LEFT_RIGHT, DST_X_Y ...)          | as written                                           |
+| DST_X, SC_LEFT ... readback            | the field's bits (13 or 15)                      | the 16-bit half as written                           |
+| DST_BRES_LNTH write: DST_WIDTH/HEIGHT  | WIDTH = bits 14:0, HEIGHT = bits 30:16           | WIDTH = bits 12:0, HEIGHT unchanged                  |
+
+Where 86Box agrees with the card: X 13 bits and Y 15 bits signed in DST_Y_X and in drawing, wrapping;
+a fill's width 13 bits and height 15 (2D); TRAIL_X 13-bit signed, kept when bit 31 is clear; a left to
+right span [lead, trail); DST_X_Y and DST_WIDTH_HEIGHT with X and width in the low halves.
+
+- 86Box's 14 bits come from the RAGE LT PRO guide's DP_SET_GUI_ENGINE, which opens the scissors with
+  SC_RIGHT 0x1FFF; on this card that is −1 and clips everything. Its own tests encode the 14 bits for
+  the GT-B: `Mach64.Accel`'s "a fill after DP_SET_GUI_ENGINE" and `Mach64.3D`'s "signed GUI scissor
+  comparisons" (flags at bits 4–7).
+- The macrun streams stay within the ranges where these don't matter: with all of them changed for the
+  II+ only, `Mach64.Macrun` gives the card-patch table above to the pixel (126 identical).
+- As code: [86box-patches/mach64-rage2plus-fields.patch](86box-patches/mach64-rage2plus-fields.patch),
+  on top of `mach64-rage2plus-card.patch` (base ed0ff7fb6; not for upstream). With it `Mach64.Accel`
+  fails 3 checks and `Mach64.3D` 18 more than with the card patch alone, all of them the tests named
+  above. It doesn't model the DST_BRES_LNTH aliasing.
+
+## 3D registers (2026-12-16) [H] [86]
+
+pcipoke's `rage2_3d_regs` suite (run 20261216-093741) read back 53 3D registers after pattern writes at
+SCALE_3D_FCN 0 and 3, and every edge and interpolator register before and after 22 small shaded
+trapezoids; the card's side is in [rage2dvd-hardware.md](rage2dvd-hardware.md), "3D registers". Against
+86Box master ed0ff7fb6 (its source read; its walk modelled in `tools/rage2_3d_regs_report.py`):
+
+Where 86Box agrees: the colour, alpha, Z and S/T fields and their readback masks (S.8.12 in 24:4,
+S.16.12 in 28:0, S/T 26:0, 27:0 and 25:5); SCALE_PITCH/S_Y_INC, SCALE_X_INC/RED_X_INC and
+SCALE_Y_INC/GREEN_X_INC as one register at two addresses; the edge walk in all 22 cases (steps before the
+first row with a positive error and a negative DEC, the zero-error tie by BRES_SIGN, the registers left
+after); colour, alpha and Z stepping by rows × Y_INC + lead steps × X_INC, wrapping in their fields.
+
+| Behaviour                                                                       | RAGE II+DVD                                                      | 86Box (GT-B)                |
+|---------------------------------------------------------------------------------|------------------------------------------------------------------|-----------------------------|
+| Accumulators written with SCALE_3D_FCN 0                                        | ignored (the *_START, XINC_START, S/T Y_INC, SCALE_VACC)         | taken                       |
+| Edge terms, TEX offsets, Z_OFF_PITCH, Z_CNTL, TEX_SIZE_PITCH, DST_CNTL readback | masked (18, 23, 30, 7, 12, 17 bits)                              | as written                  |
+| DST_CNTL bit 16                                                                 | not kept                                                         | BRES_SIGN_AUTO for 3D lines |
+| Drawn colour, integer 0x100..0x12C (bit 24 set)                                 | 255 (saturated)                                                  | 0 (taken as negative)       |
+| Drawn colour, integer 0x1F8..0x1FF                                              | 0                                                                | 0                           |
+| Z written, integer 0x10000 and up (65536+)                                      | 0xFFFF (saturated)                                               | 0                           |
+| S in a shaded trapezoid                                                         | unchanged                                                        | walked, second order        |
+| T in a shaded trapezoid, lead stepping right                                    | one step right: T_XINC_START instead of T_Y_INC; two: one X step | one X step a lead step      |
+| S/T when texturing                                                              | walked, second order                                             | the same                    |
+
+- The saturation matters wherever an interpolator runs past 255 inside a triangle (a bright Gouraud
+  edge, or the set-up overshooting at a thin end): 86Box draws black there, the card full intensity.
+  86Box's own comment calls any value with bit 24 set negative; on the card only the top of that
+  range is (0x1F8..0x1FF drew 0, 0x100..0x12C drew 255; the boundary between is unmeasured). Z is the
+  same story at 65536: the card writes 0xFFFF, 86Box 0. (run 20261216-094503, `rage2_3d_st.py`)
+- The S/T differences only show with the shading function, where S/T aren't used for anything: with
+  texturing (the follow-up, one S/T register set at a time under six lead patterns) S and T walk exactly
+  as 86Box walks them.
+
+## Trapezoid walk (2026-12-16) [H] [86]
+
+pcipoke's `rage2_stall` suite (runs 20261216-095323 and 20261216-095909); the card's side is in
+[rage2dvd-hardware.md](rage2dvd-hardware.md), "Trapezoid walk". The macrun stall in geom `edge_cases`
+is a triangle that takes the card 820 ms. 86Box agrees on the spans of a 200-row 45-degree triangle and
+16 variants of it, on lead = trail drawing nothing and on the zero-error tie. Where it doesn't:
+
+| Behaviour                                 | RAGE II+DVD                                  | 86Box (GT-B)                                  |
+|-------------------------------------------|----------------------------------------------|-----------------------------------------------|
+| Edge error arithmetic                     | 18 bits, wrapping                            | 18-bit fields sign-extended, then summed wide |
+| An edge term outside ±131,071 (phase 383) | wraps back: the triangle draws as meant      | a positive DEC: one step a row; other edges   |
+| Time to draw                              | every pixel of every row walked, ~13 ns each | immediate                                     |
+| Crossed rows                              | everything but [trail, lead)                 | nothing                                       |
+
+- Phase 383 by the card's rule ends with DST_X 2372, by 86Box's at −3192 (and its first trapezoid at
+  −900, not −1805): its two edges with terms of ±144,000 walk differently. `edge_cases` wasn't in the
+  comparison ("Results") because the replay had given up on it; with the 18-bit wrap it can be.
+
+## Alpha writes (2026-12-16) [H] [86]
+
+pcipoke `rage2_alpha.py` (62 cases; [rage2dvd-hardware.md](rage2dvd-hardware.md), "Alpha writes")
+settles the lead in "Leads followed": the card writes alpha 0, it doesn't keep the destination's.
+
+| What                              | Card                                         | 86Box (ed0ff7fb6)                                     |
+|-----------------------------------|----------------------------------------------|-------------------------------------------------------|
+| ARGB1555 bit 15 of a 3D pixel     | 0, always                                    | alpha ≥ 128                                           |
+| ARGB8888 alpha byte of a 3D pixel | 0, always                                    | the alpha (iterator, texel or blend result)           |
+| blend ZERO/ONE over alpha set     | colour kept, alpha cleared                   | pixel unchanged                                       |
+| factor codes 6/7                  | a OR other, 255 − (a AND other) (bitwise)    | 255 (ONE)                                             |
+| fog (ALPHA_FOG_EN 2)              | the blend factors with DP_FRGD_CLR as dst    | lerp towards DP_FRGD_CLR by alpha, factors ignored    |
+| ARGB4444 destination (15)         | the 3D engine stalls                         | draws 4444                                            |
+| TEX_AMASK_AEN, TEX_MAP_AEN        | as 86Box: mask drops, texel alpha blends     | the same                                              |
+
+86Box's alpha matched the card on 256 of 512 pixels in the plain ARGB1555 cases (the rows below 128) and
+65 of 512 in ARGB8888 (alpha 0 pixels). The fix is one line per format in `mach64_3d_pack()` for the
+RAGE II family (no alpha in the 3D write), which the replay figures above already measured. Fog, codes
+6/7 and the blend arithmetic: "Blending and fog" below.
+
+## Blending and fog (2026-12-16) [H] [86]
+
+pcipoke `rage2_blend.py` (80 cases, 3,932,160 channel values, all explained;
+[rage2dvd-hardware.md](rage2dvd-hardware.md), "Blending and fog").
+
+| What            | Card                                                    | 86Box (ed0ff7fb6, `mach64_3d_blend()`)         |
+|-----------------|---------------------------------------------------------|------------------------------------------------|
+| a term          | T(x, f): (x (f + 1)) >> 8 or one below (measured table) | x f, both terms summed, then (sum + 127) / 255 |
+| the sum         | the two terms added, then saturated                     | saturated after the division                   |
+| codes 6, 7      | a OR other, 255 − (a AND other)                         | 255                                            |
+| fog             | factor fields apply, DP_FRGD_CLR in place of dst        | lerp(fog, src, alpha), factor fields ignored   |
+| dst read in fog | no                                                      | no                                             |
+
+Against the card's single terms 86Box's rounding gets 65% (SRCALPHA/ZERO) and 58% (ZERO/INVSRCALPHA) of
+channel values, and 34–36% of the driver's SRCALPHA/INVSRCALPHA. The measured product table
+([rage2dvd-blend-product.txt](rage2dvd-blend-product.txt), 64 KB as bytes) makes it exact; for 86Box
+that is a 256 x 256 lookup in `mach64_3d_blend()` and in the fog path. [?] Whether the Rage Pro (which
+86Box shares this code with) has the same product is unmeasured.
+
+## Z values (2026-12-16) [H] [86]
+
+With the card patch 444 Z surfaces differ, none in coverage. Followed in two steps.
+
+**On the card:** pcipoke `rage2_z.py` (81 cases; [rage2dvd-hardware.md](rage2dvd-hardware.md), "Z per
+pixel"): Z is the plane, truncated, shaded or textured, 8,226 of 8,226 pixels. That is 86Box's
+`mach64_3d_s16_12_depth()` of its walk, so the arithmetic agrees.
+
+**In the replay** ([rage2dvd-86box-scripts/analysis-hooks-z.patch](rage2dvd-86box-scripts/analysis-hooks-z.patch):
+dumps the differing Z pixels with the trapezoid that wrote each, then logs every Z test and every texture
+kill at those pixels):
+
+- 99.5% of the 136 million drawn Z values agree; `geom` (untextured) differs on 10 pixels.
+- In `mipsweep` and `tex` (626,742 differing values), every value the card wrote is a depth 86Box also
+  computed at that pixel: 316,819 of them for a pixel whose texture stage 86Box killed, the rest depths it
+  tested; the 1,589 holes (one side kept the cleared 0xFFFF) are kills on one side.
+- Every group with differences uses TEX_AMASK_AEN (mode 0: a texel with its alpha bit clear drops the
+  pixel), and the differing pixels sit where a textured triangle lies over a nearly coplanar untextured
+  one (Z test LESS), so a kill on one side and not the other decides which value stays.
+
+So the Z differences are texture sampling: the card and 86Box read different texels at those pixels, and
+the alpha bit differs. That belongs with filtering and LOD (`mipsweep`, `tex`, `texcomp`), not with Z.
+
+## Texturing (2026-12-16) [H] [86]
+
+pcipoke `rage2_tex.py` (eight runs, 20261216-143152 to -154900;
+[rage2dvd-hardware.md](rage2dvd-hardware.md), "Texturing: addressing, mip level, palette" and "Texturing:
+filtering and blending between levels").
+
+| What                             | Card                                                  | 86Box (ed0ff7fb6)                            |
+|----------------------------------|-------------------------------------------------------|----------------------------------------------|
+| S/T first-order increments       | without their low 5 bits, at every step               | in full                                      |
+| S/T second-order terms           | in full                                               | in full                                      |
+| Mip level L from (largest step)  | 9/8 × 2^(L − 1) texels                                | √2 × 2^(L − 1) (106/256 of the way)          |
+| Minifying from                   | a step of 1.0                                         | more than 1.0                                |
+| Bilinear fraction                | 3 bits (eighths)                                      | 8 bits                                       |
+| TEX_BLEND_FCN 2 alone, magnified | point sampled                                         | nothing drawn                                |
+| Alpha mask while filtering       | the point-sampling texel's alpha bit                  | bit 0 of the filtered alpha                  |
+| FCN 1 weight of level L + 1      | eighths of the octave: 32k − 16 (k ≥ 1), 0            | linear fraction of rho in the octave, 8 bits |
+| FCN 3                            | level floor(log2 step), alpha (256 − W) & 0xFF        | the other level by √2, alpha the distance    |
+| CL8 palette                      | the DAC (screen) palette, by DAC ports or TEX_PALETTE | its own store, from TEX_PALETTE only         |
+| CL8 without DAC_CNTL bit 11      | one fixed entry for every texel                       | indexed as usual                             |
+| Addressing, wrap, TEX_k_OFF      | as 86Box                                              | —                                            |
+
+- The level rule moves the boundaries between levels down by about a fifth (from 1.414 to 1.125 of each
+  power of two), which is what `tex/mip*` and `mipsweep` show as large colour differences on random
+  texels, and as alpha-mask kills in "Z values".
+- `tex/cl5` and `cl6` (CL8 through TEX_PALETTE) drew one colour on the card because pcipoke's macrun
+  conversion drops writes below 0x100: the Mac driver's DAC_CNTL writes (bits 8, 10, 11 set around the
+  palette load and kept through the draws) never reached the card, so bit 11 was clear. That is a replay
+  artefact; with them the card indexes the palette. 86Box gets the right colours from its own palette
+  store, but a CL8 palette load doesn't change its screen palette as the card's does.
+- The alpha-mask rule is the other half of "Z values": 86Box drops a filtered pixel when bit 0 of the
+  filtered alpha is clear, which scatters kills along the edges of masked texels; the card drops
+  exactly the pixels whose point-sampling texel is masked.
+- `mipsweep` and `tex/mip*` use FCN 1 (GL_LINEAR_MIPMAP_*) and FCN 3 passes as well as the level rule, so
+  their colour differences are all of the rows above together.
+- **`multitex2` and `ptrprobe` come down to two rules above.**
+  - Nearly all of `multitex2`'s coverage difference is 8 cases that filter (BILINEAR_TEX_EN, some with
+    FCN 2) with TEX_AMASK_AEN: the alpha-mask rule.
+  - Nearly all of `ptrprobe`'s is the S/T rule: masked texels' edges one pixel apart.
+  - Replayed with both rules switched into 86Box
+    ([analysis-hooks-tex.patch](rage2dvd-86box-scripts/analysis-hooks-tex.patch); coverage card only /
+    86Box only, against the card patch's table in "Leads followed"):
+
+| Group     | 86Box + card patch  | + alpha-mask rule  | + S/T rule too     |
+|-----------|---------------------|--------------------|--------------------|
+| multitex2 |  64,730 / 61,114    |   2,618 / 1,578    |     986 / 228      |
+| ptrprobe  |   5,040 / 4,284     |   5,040 / 4,284    |     504 / 0        |
+| multitex  |     174 / 120       |     174 / 120      |      66 / 30       |
+| tex       |     452 / 724       |     452 / 724      |     368 / 642      |
+| total     |  78,564 / 70,754    |  16,452 / 11,218   |  12,822 / 8,176    |
+
+  - The S/T rule alone (without the mask) changes little in `multitex2`: 64,426 / 60,564.
+  - `texcomp`'s 3,800 card-only pixels (3,848 with both rules) and `mipsweep`'s 536 / 1,534 barely move.
+    The level rule and the FCN 1/3 weights above aren't switched in, so they're the first suspects. What
+    is left of `multitex2` and `ptrprobe` hasn't been looked at.
 
 ## Dithering [A]
 
@@ -242,9 +457,23 @@ About 16,000 pixels per channel at 555, from `tags/int1040=2`.
   ([86box-patches/mach64-rage2-dither.patch](86box-patches/mach64-rage2-dither.patch), not applied) moves the Bayer stand-in's unit test to
   the original 3D Rage, adds a GT-B test against the Rage Pro 555 expectation, and fixes a trapezoid
   test's hard-coded Bayer bounds; all eight `mach64_3d_tests` modes pass.
-- **565 is not measured** on the RAGE II: the patch gives it the Rage Pro's 565 rule by analogy [?].
+- ~~**565 is not measured** on the RAGE II.~~ Measured 2026-12-16 (pcipoke `rage2_dither.py`, every v in
+  every cell): the Rage Pro's 565 rule, 6-bit green included, exactly; see
+  [rage2dvd-hardware.md](rage2dvd-hardware.md), "Dithering".
 
-### Error diffusion (SCALE_DITHER clear): open
+### Error diffusion (SCALE_DITHER clear): solved on the card (2026-12-16)
+
+Flat and ramped spans on the card (pcipoke `rage2_dither.py`, run 20261216-100748; rule in
+[rage2dvd-hardware.md](rage2dvd-hardware.md), "Dithering"): the same M(v) as the ordered mode, with the
+rank replaced by a per-channel accumulator of M's low 4 bits that starts at 0 at each span's lead pixel
+and runs in the fill direction (q = (M + e) >> 4, e = (M + e) & 15). Deterministic; restarts every span,
+so DITHER_INIT does nothing; 14,880 of 14,880 channel values. That accounts for what the analysis below
+saw: the −0.5 mean (truncation of M/16) and the ±1 moves (the carries), and why no position pattern
+or 1D model on v/8 fitted. 86Box's diffusion (error against the 8-bit expansion of q, carried along the
+row, reset only with DITHER_INIT, pixels in ascending X) differs on every count. [?] Not yet checked
+against the macrun triangles.
+
+The analysis from the macrun surfaces, kept for the record:
 
 About 4.76 million untextured, unblended pixels from the `geom` group.
 
@@ -277,6 +506,15 @@ About 4.76 million untextured, unblended pixels from the `geom` group.
   span, a dependence on the trapezoid's start. A cheap interim for 86Box: truncate in this mode, which
   at least gets the brightness right.
 
+### Blending over an equal destination (2026-12-16)
+
+86Box keeps a blended component's destination bits where the blend left it equal, in ordered mode
+(`mach64_3d_write_dst()`, "a component equal to the destination's keeps the destination's bits", the
+Rage Pro being said not to). The card doesn't: it expands the destination by bit replication, blends, and
+re-dithers in either mode, so an unchanged colour can come back a level up or down (12 cases, black
+added and alpha 0, ARGB1555 and RGB565, 36,864 of 36,864 channel values by that rule;
+[rage2dvd-hardware.md](rage2dvd-hardware.md), "Dithering"). Like the Rage Pro.
+
 ## Doing this again
 
 [rage2dvd-86box-scripts/](rage2dvd-86box-scripts/):
@@ -289,14 +527,33 @@ About 4.76 million untextured, unblended pixels from the `geom` group.
   86Box fc2e44d1c plus `mach64-macrun-tests.patch`. Analysis only, not for upstream.
 - `dither_determinism.py`, `dither_cells.py`, `dither_models.py`: on a `--dump` file (numpy).
   `diffusion_models.py`: on an `--events` file (pure Python, slow: one to three cases).
+- `analysis-hooks-tex.patch` (same base as the Z patch, apply one or the other): `CARD_ST=1` steps S/T
+  as the card does and `CARD_AMASK=1` masks filtered pixels as the card does, so a replay shows what is
+  left once each rule is in.
+- `analysis-hooks-z.patch` (base ed0ff7fb6 with the card, fields and suite patches): `ZDUMP=FILE` writes
+  every differing Z pixel with the trapezoid that last wrote it; a second run with `ZWATCH=` (the
+  dump's case and address columns) and `ZLOG=FILE` logs every Z test and texture kill at those pixels.
+  Build the suite standalone with gcc (the suite, `vid_ati_mach64_accel.c`, `_3d.c`, `_idct.c`;
+  `-I src/include -I src/cpu -I src -lz -lm -lpthread`).
 
 Lessons:
+
+- Clear and scissor everything a test reads back. A second trapezoid outside the first one's scissor
+  drew nothing, and the read-back showed a previous case's pixels, the same in both cases: it looked
+  like the card restarting its S/T walk.
+- When fitting where a rounding happens (at load, once a row, at every step), build one case per pair
+  of candidates that puts an edge one pixel apart under them; a general case fits all of them.
+
+- When one value differs, log every candidate the emulator computed at that pixel (each test, each
+  kill), not just the final one: in "Z values" the card's Z matched a depth 86Box had computed and then
+  thrown away, which moved the question from Z to texturing.
 
 - Compare against the card's final surfaces first: no rig time, every case, 40 s a run. Record a run
   for stream-level comparison only when a surface difference needs it.
 - To find a dither table, don't fit thresholds against the emulator's colour: average the lift per
   cell. An error in the emulator's interpolation is the same in every cell and drops out.
-- Check the mean before modelling noise: a mean lift of −0.5 said truncation, not diffusion, before any
-  model was tried.
+- Check the mean before modelling noise, but don't stop there: the −0.5 mean lift looked like truncation
+  plus noise, and flat spans on the card later showed it was diffusion whose carry starts at 0 on every
+  span. Flat, known values on the card answer in one run what fits to a replay's colour can't.
 - Only `SCALE_DITHER` cases say anything about the table; check which mode the driver actually uses
   before tuning one.
