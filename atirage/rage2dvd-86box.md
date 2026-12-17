@@ -173,7 +173,13 @@ Caveats:
   measured. Since measured on the II+DVD (2026-12-16, "Field widths" below): its scaler is scissored,
   at 13 bits, and 0x1FFF3FFF blanks it. So if TouchMaster II showed anything on real hardware, its
   chip's scissors differ from the II+DVD's: a IIC's, or a Rage Pro's (unmeasured too). Only that chip
-  in pcipoke can tell.
+  in pcipoke can tell. **Measured on a PCI RAGE IIC (4756h rev 0x7A, 2026-12-17, pcipoke run
+  20261217-163158):** the same as the II+DVD, 13 bits signed across in the 2D engine, the 3D engine and
+  the scaler, and 0x1FFF3FFF clips everything, scaler included (see
+  [rage2c-pci-hardware.md](rage2c-pci-hardware.md)). So on the chip 86Box's comments name, TouchMaster
+  II's value would show nothing; 86Box's 14 bits for the IIC have no support from the card. That leaves
+  the Rage Pro (the diag's `-DRAGEPROAGP` build) as the likely target of that value, unmeasured. One
+  card, one revision: the AGP IICs (4757h, 4759h, 475Ah) aren't measured.
 - ~~[?] Only 3D trapezoids are measured; the II+DVD's 2D width is unmeasured.~~ Measured 2026-12-16:
   13 bits, as in 3D, see "Field widths".
 - The suite counts a 0 pixel as not drawn, so a black pixel now written as 0x0000 rather than 0x8000
@@ -232,6 +238,10 @@ fc2e44d1c touches here:
 | Packed registers' readback             | 0 (DST_Y_X, SC_LEFT_RIGHT, DST_X_Y ...)          | as written                                           |
 | DST_X, SC_LEFT ... readback            | the field's bits (13 or 15)                      | the 16-bit half as written                           |
 | DST_BRES_LNTH write: DST_WIDTH/HEIGHT  | WIDTH = bits 14:0, HEIGHT = bits 30:16           | WIDTH = bits 12:0, HEIGHT unchanged                  |
+
+A PCI RAGE IIC (4756h rev 0x7A, run 20261217-163158) measures the same as the II+DVD in every row of
+this table, so 86Box's 14-bit IIC/GT-B scissors are wrong on that chip too; see
+[rage2c-pci-hardware.md](rage2c-pci-hardware.md).
 
 Where 86Box agrees with the card: X 13 bits and Y 15 bits signed in DST_Y_X and in drawing, wrapping;
 a fill's width 13 bits and height 15 (2D); TRAIL_X 13-bit signed, kept when bit 31 is clear; a left to

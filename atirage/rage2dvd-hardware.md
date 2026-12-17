@@ -26,7 +26,8 @@ Scrapbook 3D model); **[N]** register name recalled from atyfb / Xorg `atiregs.h
 ## Register facts [H]
 
 - **16 PLL registers.** The PLL index in CLOCK_CNTL byte 1 wraps at 16: indexes 0x10–0x1F read back as
-  0x00–0x0F. The iMac IIC FCode's writes to "PLL 0x15–0x17" would hit PLL 5–7 on this chip.
+  0x00–0x0F. The iMac IIC FCode's writes to "PLL 0x15–0x17" would hit PLL 5–7 on this chip. The PCI
+  RAGE IIC has registers there (see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
 - Power-on PLLs: MPLL_CNTL 0xCC, VPLL_CNTL 0xCC, PLL_REF_DIV 0x24, PLL_GEN_CNTL 0xDF, MCLK_FB_DIV 0xF6,
   PLL_VCLK_CNTL 0x04, PLL_EXT_CNTL 0x05 (MCLK post-divide 32: clocks effectively off until the BIOS runs).
 - **GEN_TEST_CNTL bit 3 reads 1** at power-on and after writing 0 (read-only on this card).
@@ -83,8 +84,9 @@ trapezoids).
   draws, then writes the desktop's back. What it inherits: the engine enabled, DP_CHAIN_MASK, PAT_*,
   HOST_CNTL.
 - The extension writes HW_DEBUG ← 0x0B when it loads, as in macrun.
-- **macrun artefacts:** the extension read-modify-writes DAC_CNTL and CONFIG_STAT0. macrun's fake chip
-  read them as 0, so its streams write DAC_CNTL 0x100/0xD00 and CONFIG_STAT0 0x04/0x24; on MAME DAC_CNTL
+- **macrun artefacts:** the extension read-modify-writes DAC_CNTL, CONFIG_STAT0 and HW_DEBUG. macrun's
+  fake chip read them as 0, so its streams write DAC_CNTL 0x100/0xD00, CONFIG_STAT0 0x04/0x24 and HW_DEBUG
+  0x0000000B (which breaks a PCI RAGE IIC with SDRAM, see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)); on MAME DAC_CNTL
   stays 0x80010102. Replaying those values on a card could change its memory type. What the driver
   really does to them is in [rage-mac-suite-results.md](rage-mac-suite-results.md), "Palettes": bits ORed in
   and put back, DAC_CNTL bits 8, 10, 11 kept set while textured triangles draw.
@@ -95,7 +97,9 @@ trapezoids).
 ## macrun streams replayed on the card [H]
 
 pcipoke `device-tests/rage2_macrun.py`, data from `tools/macrun_to_pcipoke.py` (RAGE IIC, code 0x206,
-2,560 cases + a canary fill). Writes below 0x100 other than HW_DEBUG dropped; VRAM offsets from 3 MB
+2,560 cases + a canary fill). Writes below 0x100 other than HW_DEBUG dropped (the streams' HW_DEBUG write
+is macrun's view of the driver's HW_DEBUG |= 0xB, read as 0: a plain 0x0000000B, harmless on this
+SGRAM card, OR'd in since 2026-12-17, see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)); VRAM offsets from 3 MB
 moved down by 2 MB; each case resets the engine, clears VRAM 0–3 MB with an engine fill, zeroes the 3D
 registers, applies the driver's inherited state, replays, waits idle and reads back every surface.
 
@@ -105,9 +109,15 @@ registers, applies the driver's inherited state, replays, waits idle and reads b
   `failures.jsonl`. The crops (zlib-compressed raw pixels, one file per surface, named
   `macrun_<group>_<case>_<offset>_<x>_<y>_<w>x<h>_<bytes per pixel>.zlib`) are too large for the
   repository and are not included.
+- **Not every case repeats exactly.** geom run 20261210-135032 and this run disagree on 11 of 70 cases
+  (back buffer and Z); on a PCI RAGE IIC the same happens between identical runs, even with an idle wait
+  after every draw: ±1 colour from the diffusion carry starting off 0 on some spans, and a Z pixel or two
+  (see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)). The deterministic rule in "Dithering" is the one
+  to emulate.
 - **No engine stall after all.** geom `edge_cases` and `edge_cases_tex` timed out on one triangle that
   takes 820 ms to draw (see "Trapezoid walk"): the replay's 200 ms FIFO wait gave up and reset the
-  engine. Not checked on a real RAGE IIC.
+  engine. A PCI RAGE IIC times out on the same two cases (see
+  [rage2c-pci-hardware.md](rage2c-pci-hardware.md), which also compares its replay with this card's).
 
 ## Coordinate and scissor fields [H]
 
@@ -147,6 +157,9 @@ RAGE LT PRO guide's 14 bits across (RRG-G03300) don't apply to this chip.
   0x2000 (0) lets column 0 through; SC_LEFT 0x1008 (−4088) clips nothing; SC_BOTTOM 0x3FFF draws,
   0x4000 (−16384) and 0x7FFF (−1) clip everything. Bits above a field are ignored (SC_RIGHT 0x8000 is 0).
 - **TouchMaster II's SC_LEFT_RIGHT 0x1FFF3FFF** (left −1, right −1) clips everything, scaler included.
+- **A PCI RAGE IIC (4756h rev 0x7A) measures the same** in every case of this section: readback,
+  comparator sweeps, scissors in all three engines (TouchMaster II's value included) and coordinates
+  (see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
 - **Nothing else clips.** A pixel's address is base + (y × pitch + x) × bytes per pixel with x and y
   signed: X below 0 lands at the end of the row above, X past the pitch at the start of the next row,
   rows above 0 before the surface, and addresses wrap through VRAM. The same in all three engines.
@@ -525,7 +538,8 @@ every 1/256 of a texel shows; a 7-level chain of flat-coloured levels with the s
   confirmed on the card's surfaces: the 3D engine's horizontal scissors are 13 bits signed (SC_RIGHT
   0x1FFF clips everything); Y (DST_Y_X, SC_TOP_BOTTOM) is 15 bits signed and rows above 0 still draw,
   their addresses wrapping through VRAM; 3D writes 0 to the alpha bit of 1555 pixels and the alpha
-  byte of 8888 ones. [?] The scissor width may differ on the RAGE IIC.
+  byte of 8888 ones. A PCI RAGE IIC has the same scissor widths (see
+  [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
 - Coordinates and scissors (above): 13 bits signed across, 15 down, in the 2D engine, the 3D engine
   and the scaler; no clipping to the surface's rows; the packed registers read 0; GUI_STAT's scissor
   flags at bits 8–11.
@@ -548,12 +562,14 @@ every 1/256 of a texel shows; a 7-level chain of flat-coloured levels with the s
 - The diffusion rule against the macrun triangles' surfaces (Gouraud, fractional interpolators).
 - Whether Z doubles the time a walked pixel takes (phase 383: 0.82 s against 0.42 s predicted).
 - ~~The scissor width of the 2D engine and whether the scaler is scissored.~~ Done: 13 bits, and
-  scissored, see "Coordinate and scissor fields". The same suite on a PCI RAGE IIC (4756h) would settle
-  86Box's TouchMaster II inference (see rage2dvd-86box.md).
+  scissored, see "Coordinate and scissor fields". ~~The same suite on a PCI RAGE IIC (4756h).~~ Done
+  2026-12-17: the same widths, 0x1FFF3FFF clips the scaler too, see
+  [rage2c-pci-hardware.md](rage2c-pci-hardware.md).
 - Trapezoids: the wrapped part of a crossed row left of 0 (lead = trail and the source set-up are
   done, see "Trapezoid walk").
 - The scaler: which of the duplicated pitch and increment addresses it reads.
-- DST_X/DST_Y after a 2D fill (the first run read the packed DST_Y_X, which reads 0).
+- DST_X/DST_Y after a 2D fill (the first run read the packed DST_Y_X, which reads 0). On the PCI RAGE
+  IIC they keep the start position (see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
 - ~~S/T in a shaded trapezoid; colours below 0; Z past its range.~~ Done, see "3D registers".
 - Where a colour value with bit 24 set turns from "too big" (0x100..0x12C draw 255) to "negative"
   (0x1F8..0x1FF draw 0), and the same for Z with bit 16 of its integer.

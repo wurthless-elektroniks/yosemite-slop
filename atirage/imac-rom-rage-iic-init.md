@@ -62,7 +62,8 @@ the registers' logical values. The offsets are the usual block-0 byte offsets.
    | 0x0E4  | CONFIG_STAT0    | 16    | see table     | 0x400                          |
    | 0x0C4  | DAC_CNTL        | 32    | 0x80010102    | — (not read back)              |
 
-   Per memory type. The iMac's FCode hard-codes type 5; it never reads straps.
+   Per memory type. The iMac's FCode hard-codes type 5; it never reads straps. Type 5 is right for the
+   board: the Columbus EVT schematic shows SGRAM-256KX32 parts.
 
    | Type (aty_gt_ram [N]) | CONFIG_STAT0 low 16 | MEM_CNTL   | EXT_MEM_CNTL |
    |-----------------------|---------------------|------------|--------------|
