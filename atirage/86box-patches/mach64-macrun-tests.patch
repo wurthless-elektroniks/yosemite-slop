@@ -1,12 +1,10 @@
 mach64-macrun-tests.patch: 86Box's Mach64.Macrun test suite, the RAGE II+DVD macrun replays (see ../rage2dvd-86box.md).
-Base: 86Box fc2e44d1c320b24c26abcdbcbb8eea8a5c2c0a71 (master, "Qt: Only offer the color scheme option on Linux from Qt 6.10 on [skip ci]")
-Independent of mach64-rage2-dither.patch: apply either or both, in either order (git apply FILE).
+Base: 86Box a8b3f3d19ac9a016a9cf2613ff3fffac6ade5b8a (master, "Merge pull request #10031 from WNT50/mindset")
+86Box master since 78b354f63 has the dither change of mach64-rage2-dither.patch; on an older base, apply either or both.
 
-diff --git a/tests/video/CMakeLists.txt b/tests/video/CMakeLists.txt
-index 59896b77f..1d8815f36 100644
 --- a/tests/video/CMakeLists.txt
 +++ b/tests/video/CMakeLists.txt
-@@ -107,6 +107,28 @@ if(BUILD_TESTING)
+@@ -129,6 +129,28 @@
          endif()
      endforeach()
  
@@ -35,12 +33,9 @@ index 59896b77f..1d8815f36 100644
      add_executable(mach64_display_tests vid_ati_mach64_display_test.c)
      target_include_directories(mach64_display_tests PRIVATE
          ${PROJECT_SOURCE_DIR}/src/include
-diff --git a/tests/video/vid_ati_mach64_macrun_test.c b/tests/video/vid_ati_mach64_macrun_test.c
-new file mode 100644
-index 000000000..7498093af
 --- /dev/null
 +++ b/tests/video/vid_ati_mach64_macrun_test.c
-@@ -0,0 +1,964 @@
+@@ -0,0 +1,979 @@
 +/*
 + * 86Box    A hypervisor and IBM PC system emulator that specializes in
 + *          running old operating systems and software designed for IBM
@@ -100,6 +95,20 @@ index 000000000..7498093af
 +#include "../../src/video/vid_ati_mach64.h"
 +#include <86box/agpgart.h>
 +#include <86box/dma.h>
++
++/* The DAC's 6-bit to 8-bit table (video.c's calc_6to8), for the Rage II's
++   CL8 path: TEX_PALETTE writes load the DAC palette through it. */
++static uint32_t macrun_6to8[256];
++uint32_t       *video_6to8 = macrun_6to8;
++
++static void
++macrun_6to8_init(void)
++{
++    for (int c = 0; c < 256; c++) {
++        int ic = (c == 64) ? 63 : (c & 0x3f);
++        macrun_6to8[c] = (uint32_t) ((int) ((ic / 63.0) * 255.0) & 0xff);
++    }
++}
 +
 +#define VRAM_SIZE (4 << 20)
 +#define WIDTH     640
@@ -891,6 +900,7 @@ index 000000000..7498093af
 +int
 +main(int argc, char **argv)
 +{
++    macrun_6to8_init();
 +    const char *data   = getenv("MACH64_MACRUN_DATA");
 +    const char *groups = NULL;
 +    const char *only   = NULL;

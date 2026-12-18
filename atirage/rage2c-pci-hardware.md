@@ -1,4 +1,4 @@
-# RAGE IIC PCI on real hardware (pcipoke, 2026-12-17)
+# RAGE IIC PCI on real hardware (pcipoke, 2026-12-17 and 2026-12-18)
 
 A PC RAGE IIC PCI card in the pcipoke rig, measured where it differs from the RAGE II+DVD in
 [rage2dvd-hardware.md](rage2dvd-hardware.md). Everything that file says holds for this card unless this
@@ -96,6 +96,7 @@ Only the known effect is recorded: this is set-up, not drawing behaviour. pcipok
 - **Idle GUI_STAT reads 0x00800000** (II+DVD 0x00300000). Read as bits 25:16, the field the Mac OS
   driver takes its free FIFO count from, that is 0x080 against the II+DVD's 0x030. [?] Whether the FIFO
   is deeper or the field means something else on this chip (run 20261217-163158).
+- **DAC_CNTL after the bring-up reads 0x8701600A** (II+DVD 0x8701200A): bit 14 set. [?] What it is.
 - **DST_X and DST_Y after a 2D fill or a scaler draw** keep the start position (a fill at (3, 2) leaves
   DST_X 3, DST_Y 2; Y 0 with 0x2008 rows leaves DST_Y 0). Not read on the II+DVD (its run read the packed
   DST_Y_X, which reads 0). After a 3D trapezoid, as on the II+DVD: DST_X the lead edge, DST_Y the row
@@ -131,12 +132,12 @@ its own and the rest was rerun). Compared with the II+DVD's run 20261210-135737 
   20261217-164949 and -165140 with `MACRUN_IDLE_EACH_DRAW=1`, an idle wait after every trapezoid) sort
   them out. None shows a drawing difference between the two chips:
 
-  | Cases                                  | n  | What it is                                                                                                                                          |
-  |----------------------------------------|----|-----------------------------------------------------------------------------------------------------------------------------------------------------|
-  | tex `cl5/cl6_table0/1`, chroma `cl8_*` | 6  | replay artefact: the streams' DAC_CNTL writes are dropped, so each card shows its DAC's power-on palette entry (see rage2dvd-86box.md, "Texturing") |
-  | tags `int145=f0f0f0f`                  | 1  | one-off: a white band in the front buffer in one run; both reruns match the II+DVD                                                                  |
-  | geom (16), snap (5)                    | 21 | run-to-run variation, on both chips (below)                                                                                                         |
-  | texcomp `pixtype3/4_level0–3`          | 8  | open: the IIC draws one image for all 8 in all 5 runs; the II+DVD drew 8 different images for 2 streams                                             |
+  | Cases                                  | n  | What it is                                                                                                                                    |
+  |----------------------------------------|----|-----------------------------------------------------------------------------------------------------------------------------------------------|
+  | tex `cl5/cl6_table0/1`, chroma `cl8_*` | 6  | replay artefact: the streams' DAC_CNTL writes are dropped, so each card draws one entry, DAC_MASK AND V, of its uninitialised palette (below) |
+  | tags `int145=f0f0f0f`                  | 1  | one-off: a white band in the front buffer in one run; both reruns match the II+DVD                                                            |
+  | geom (16), snap (5)                    | 21 | run-to-run variation, on both chips (below)                                                                                                   |
+  | texcomp `pixtype3/4_level0–3`          | 8  | the same palette artefact, plus the II+DVD's run-to-run dither variation (below)                                                              |
 
 - **Run-to-run variation.** Between two runs with the same settings, about a quarter of the geom and snap
   cases differ: colour by ±1 in adjacent up/down pairs along spans, in one or two channels, and one or two
@@ -145,11 +146,113 @@ its own and the rest was rerun). Compared with the II+DVD's run 20261210-135737 
   "Dithering") starting from a value other than 0 on some spans, different ones each run. The II+DVD's
   two geom runs differ in the same way. Not to be modelled: an emulator should use the deterministic rule.
 
+- **Rerun 2026-12-18** (run 20261218-082339, the whole suite, HW_DEBUG kept): 34 cases differ, all in the
+  groups above (6 palette, 16 geom, 4 snap, 8 texcomp); tags `int145` matches. geom `edge_cases` and
+  `edge_cases_tex` complete (no II+DVD surfaces).
+
+- **texcomp pixtype 3/4 and the palette cases, resolved (2026-12-18).** These streams texture CL8 (the
+  driver's broken path for 32-bit pixtypes 3/4) over a Gouraud triangle, blending ZERO / INV_SRC_COLOR.
+  With DAC_CNTL dropped, every texel is one entry of the uninitialised DAC palette (see "CL8 without
+  DAC_CNTL bit 11"), so each card darkens the triangle by an arbitrary colour of its own. On the II+DVD,
+  pcipoke `rage2_macrun.py` with `MACRUN_DAC` (runs 20261218-095051 to -095224):
+  - all eight cases are one stream pair and draw byte-identical images within a boot, twice over. The
+    8 different images of run 20261210-135737 differ by ±1 in one channel on about 7,500 of 23,280
+    pixels: the diffusion carry variation above.
+  - a black palette leaves the triangle untouched, a white one clears exactly the textured pixels
+    (10,064), grey 0x80 scales them by 0.498, every channel value within 1 of the blend product.
+  - as found, the textured pixels fit entry 128 (29,900 of 30,192 channel values within 1; the rest is
+    V's 0x0C band at span ends). This card's image (run 20261218-082339) fits its own entry 0 the same
+    way (98.8% within 1). tex cl5/cl6 and chroma cl8 follow the same path.
+
+## The round-1 suites [H] (2026-12-18)
+
+The suites written for the II+DVD (see [rage2dvd-hardware.md](rage2dvd-hardware.md), sections named
+below), run unchanged on this card and compared with the II+DVD's runs value by value and through each
+suite's report tool. Runs: 20261218-082313 (3D registers), -082315 (S/T walk, overflow), -082319 (alpha
+writes), -082324 (blending), -082333 (dithering), -082335 (fields), -091417 (texturing), -091425 (Z),
+-092942 (trapezoid walk). Run 20261218-091332 of the trapezoid suite was discarded: it replayed the
+stream's HW_DEBUG write as a plain write (see "HW_DEBUG bit 18"); the suite now ORs it in.
+
+| Section (rage2dvd-hardware.md)   | On the IIC                                                                                           |
+|----------------------------------|------------------------------------------------------------------------------------------------------|
+| 3D registers                     | the same stored bits, masks, aliases and live readbacks (1)                                          |
+| 3D registers: S/T walk, overflow | identical                                                                                            |
+| Trapezoid walk                   | every pixel the same in all 47 cases; phase 383 still outlasts the 200 ms wait; faster (2)           |
+| Dithering                        | identical                                                                                            |
+| Alpha writes                     | the same alpha in every case (3D writes 0; ARGB4444 stalls all 14); colours differ for codes 6/7 (3) |
+| Blending and fog                 | the same product table T and fog; **source factor codes 6 and 7 differ** (below)                     |
+| Z per pixel                      | identical                                                                                            |
+| Texturing (both sections)        | identical, except **the fixed CL8 entry without DAC_CNTL bit 11** (below)                            |
+| Coordinate and scissor fields    | identical (also run 20261217-163158)                                                                 |
+
+(1) Apart from the idle GUI_STAT field (see "Register facts"). With SCALE_3D_FCN 0 the registers that
+ignore writes read whatever the last draw left, which differs between runs on either card.
+(2) Time to idle, timed by the agent in 10 ms steps: phase 383 730 ms (II+DVD 820), 4000 wrapped rows
+370 ms (410), 1000 wrapped rows 100 ms (110), 1000 scissored rows 50 ms (60). About 10% faster, where
+MCLK is 24% higher (83.1 against 66.8 MHz). [?] What sets the walk's speed. The two cases the engine
+reset cuts off (phase 383 at 200 ms and the whole stream) stop at different points, as timing would.
+(3) The alpha suite's "dstalpha" cases blend with source 6, destination 7. Each card's rule below
+explains all 512 ARGB8888 pixels of its own run, over destination alpha 0x00 and 0xAA alike; their alpha
+is 0 as everywhere.
+
+### Blend factor codes 6 and 7 [H]
+
+- **ALPHA_BLEND_SRC 6 and 7 are 4 and 5 here**: a and 255 − a. ALPHA_BLEND_DST 6 and 7 are as on the
+  II+DVD: a OR other, 255 − (a AND other), bitwise. With that change the II+DVD's blend model
+  (rage2dvd-hardware.md, "Blending and fog") fits all 3,932,160 channel values of run 20261218-082324;
+  unchanged it fits 3,778,852, and the changed rule fits the II+DVD's run no better (3,778,852).
+- The images match byte for byte: on the IIC every source-6 case of rage2_blend_codes equals the
+  source-4 case with the same destination code, and 7 equals 5 (16 of 16); on the II+DVD none do.
+- The product T(x, f) is the same on both cards, all 65,536 entries (built from each card's
+  single-term cases).
+- So neither card reads destination alpha for 6/7 (the Rage Pro's DSTALPHA / INVDSTALPHA), and the
+  source side differs between them.
+- **No ATI driver seen uses them on this family.** ATI's 3D RAGE PRO SDK gives the Rage I and II
+  factor codes 0–5 only ([rage-pro-3dcif-sdk.md](rage-pro-3dcif-sdk.md)); the Mac OS driver turns GL's
+  DST_ALPHA factors into ONE / ZERO on the RAGE II family, and none of the macrun streams writes 6 or 7
+  in either field ([rage-mac-suite-results.md](rage-mac-suite-results.md)). The Windows ATI3DCIF.DLL
+  writes the C3D_EASRC / C3D_EADST value as it is ([rage-pro-3d-registers.md](rage-pro-3d-registers.md));
+  [?] whether it refuses 6/7 on a RAGE II.
+- 86Box draws both as 255 (ONE) up to ed0ff7fb6, which matches neither card; from bb969a309 bitwise on
+  both sides for the whole Rage II family, the IICs included, which matches the II+DVD and not this card
+  (see rage2dvd-86box.md, "86Box master a8b3f3d").
+- **The aliasing holds everywhere tried** (pcipoke `device-tests/rage2_blend67.py`, run 20261218-093959,
+  52 cases; `tools/rage2_blend67_report.py RUN --table 20261218-082324`). Every ARGB8888 channel value
+  fits this card's rule exactly, and no other rule fits every case:
+  - **Texturing (TEX_MAP_AEN)**: source 6/7 take the texel's alpha, as 4/5 do (alpha bit clear and set,
+    18 cases); with the iterator's alpha instead, the rule fits none of the source 6/7 cases.
+    Destination 6/7 stay bitwise, with the texel's alpha as a.
+  - **Fog** (ALPHA_FOG_EN 2, the fog colour as the destination): every pair of codes 4–7 (16 cases).
+  - **SCALE_3D_CNTL bit 9 cleared or bit 10 set**: no change, to 6/7 or to code 4 (10 cases).
+  - **16 bpp** (ARGB1555, RGB565, no dither): source 6 draws the same pixels as 4 and 7 as 5, every
+    pixel; 4 and 5 differ from each other everywhere.
+- So on this card the field decodes source 6/7 as 4/5 (bit 17 ignored when bit 18 is set, on the source
+  side only); the destination side keeps the bitwise codes with whichever alpha is in use. The II+DVD,
+  through the same suite (run 20261218-094255), keeps the bitwise rule on both sides in every case,
+  texel alpha and fog included, and its source 6/7 draw differently from 4/5 at 16 bpp (see
+  rage2dvd-hardware.md, "Blending and fog").
+
+### CL8 without DAC_CNTL bit 11 [H]
+
+- **Every texel draws entry 0, whatever the DAC's pixel mask.** On the II+DVD the entry is DAC_MASK AND
+  V, with V 0xD7 (0x0C at span ends) (see rage2dvd-hardware.md, "Texturing"); here V is 0. pcipoke
+  `rage2_cl8_fixed.py`, run 20261218-100206: the mask read 0x20 at power-up, and masks 0xFF, 0x5A, 0xA5
+  and 0 all drew entry 0, as did every draw setting tried (Z, dither, blends, map size, ARGB1555,
+  CLR_CMP_MASK). Also rage2_tex_dac's no-load, bit-8 and Windows-style cases, all five rage2_tex_cl8
+  cases, and rage2_tex_macpal's draws with 0x100 or nothing (run 20261218-091417).
+- Bit 10 alone gave entry 1 in run 20261218-091417, as on the II+DVD; with mask 0x5A it drew 0 on both
+  cards. With bit 11 set the palette is indexed in full, the mask ignored, the same as on the II+DVD
+  (4096 of 4096 pixels, whether loaded through the DAC ports or TEX_PALETTE; 229 entries in
+  rage2_cl8_fixed, the same on both cards).
+- The power-up palette is nearly the same in two boots (entry 0 (5, 6, 2) in 6-bit units both times;
+  entry 209 differs in one bit); the II+DVD's changes between boots.
+
 ## Open
 
 - The card's own BIOS result (memory configuration, MCLK, HW_DEBUG) read back after a real POST, to
   confirm the bring-up's choice.
-- texcomp pixtype 3/4: rerun on the II+DVD to see whether its images repeat.
 - What upsets a span's dither carry and a Z pixel now and then (memory arbitration or refresh?).
 - What PLL registers 0x10–0x1F do, and what the GUI_STAT field reads mean.
 - HW_DEBUG bit 18 on other SDRAM boards (it looks like a memory-type setting, see above).
+- DAC_CNTL bit 14 (set after the bring-up here, clear on the II+DVD).
+- Whether ATI3DCIF.DLL passes source code 6 or 7 through on a RAGE II (where the two chips differ).

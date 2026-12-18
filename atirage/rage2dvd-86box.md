@@ -9,7 +9,7 @@ Tags: **[H]** the card (run 20261210-135737; the field-width runs in "Field widt
 for the 2026-12-16 dither sections; run 20261216-101734 in "Alpha writes"; run 20261216-103847 in
 "Blending and fog"; run 20261216-142008 in "Z values";
 runs 20261216-143152 to -151005 in "Texturing"); **[86]** 86Box
-master at fc2e44d1c (9dde9d77c in "Leads followed", ed0ff7fb6 in "Field widths", "3D registers" and "Trapezoid walk"), its mach64 3D engine (`vid_ati_mach64_3d.c`) unchanged unless stated; **[A]** analysis of the card's pixels against 86Box's
+master at fc2e44d1c (9dde9d77c in "Leads followed", ed0ff7fb6 in "Field widths", "3D registers" and "Trapezoid walk", a8b3f3d19 in "86Box master a8b3f3d"), its mach64 3D engine (`vid_ati_mach64_3d.c`) unchanged unless stated; **[A]** analysis of the card's pixels against 86Box's
 pre-dither colour for the same pixel (scripts below); **[?]** unconfirmed.
 
 ## The comparison
@@ -118,6 +118,76 @@ marked * change; the rest are as above.
 - `mipsweep/int1040=2`, textured, still differs: 3,302 pixels off by one level and 15,283 by more
   across its three surfaces (25,898 and 18,669 before).
 - Stored with the run in pcipoke, as for the table above (`86box-dither/`).
+
+## 86Box master a8b3f3d (2026-12-18) [H] [86]
+
+86Box bb969a309 ("model the Rage II+DVD's measured 3D and field behaviour") brings most of this file's
+rows into the GT-B: alpha 0 and no ARGB4444, saturating colour and Z, the measured blend product, bitwise
+codes 6/7, fog as a blend, the per-span diffusion carry and re-dithering, 18-bit edge errors, crossed
+edges, the S/T low bits, the 9/8 level rule, the FCN 1/3 eighths, the 3-bit bilinear fraction, the alpha
+mask rule, CL8 through the DAC palette, and on the Rage II+ the 13-bit fields, GUI_STAT flags and
+readback. The same run replayed through master a8b3f3d19 (the suite patch rebuilt for it, see "Doing this
+again"; results in pcipoke `results/20261210-135737/86box-a8b3f3d/`), against the table above with the
+dither change ("before"):
+
+| Group     | Cases | Same | Coverage card / 86Box | Colour ±1  | Colour >1 | Same before | Coverage before   | Colour >1 before |
+|-----------|-------|------|-----------------------|------------|-----------|-------------|-------------------|------------------|
+| chroma    |    40 |    0 | 68 / 0                |  1,098,362 |    41,235 |           0 | 68 / 0            |           44,034 |
+| combos    |   376 |   12 | 0 / 0                 | 11,812,572 |         0 |          12 | 0 / 0             |            1,956 |
+| fog       |    70 |    0 | 150 / 150             |  1,555,170 |     2,730 |           0 | 160 / 10          |           11,990 |
+| fog2      |    70 |    0 | 150 / 150             |  1,555,170 |     2,730 |           0 | 160 / 10          |           11,990 |
+| fog3      |    92 |    0 | 194 / 194             |  2,025,850 |     3,591 |           0 | 188 / 18          |           15,647 |
+| fogorder  |    42 |    0 | 84 / 0                |  1,189,020 |     1,008 |           0 | 84 / 0            |            4,158 |
+| geom      |    70 |    0 | 0 / 0                 | 12,729,626 |   121,342 |           0 | 0 / 0             |          143,558 |
+| glblend   |   121 |   36 | 1,720 / 1,240         |  1,934,838 |   273,594 |          36 | 1,348 / 1,542     |          346,162 |
+| init      |     9 |    4 | 0 / 0                 |    147,078 |         0 |           1 | 27,222 / 0        |           46,127 |
+| mipsweep  |   131 |    2 | 284 / 34              |  4,087,416 |     6,854 |           2 | 536 / 1,534       |        2,009,582 |
+| multitex  |    20 |    0 | 54 / 30               |    340,590 |       479 |           0 | 166 / 120         |           88,561 |
+| multitex2 |    45 |    0 | 774 / 240             |    600,040 |     1,389 |           0 | 64,714 / 61,114   |          258,403 |
+| prims     |    23 |    3 | 46 / 10               |    130,942 |        12 |           3 | 282 / 198         |              596 |
+| ptrprobe  |   127 |    0 | 0 / 0                 |    576,026 |         0 |           0 | 5,040 / 4,284     |           14,844 |
+| snap      |     8 |    0 | 0 / 0                 |  1,537,570 |         2 |           0 | 0 / 0             |              160 |
+| state2    |    49 |   19 | 32 / 0                |    910,536 |       384 |          19 | 32 / 0            |            1,668 |
+| tags      | 1,213 |   44 | 1,556 / 1,324         | 37,529,751 |    19,057 |          43 | 1,426 / 47,788    |           52,724 |
+| tex       |    42 |    6 | 20 / 20               |    530,854 |   202,018 |           6 | 452 / 734         |          511,204 |
+| texcomp   |    12 |    0 | 2,712 / 0             |    265,272 |   155,998 |           0 | 3,800 / 0         |          155,160 |
+| total     | 2,560 |  126 | 7,844 / 3,392         | 80,556,683 |   832,423 |         122 | 105,678 / 117,352 |        3,718,524 |
+
+126 cases identical (122 before). Closed by it:
+
+- `ptrprobe`: no coverage difference and nothing over one level (the S/T rule).
+- `mipsweep`: colour over one level from 2.0 million to 6,854 (the level rule and FCN 1/3 weights). 250
+  of its 284 card-only pixels are one pixel, below.
+- `init/ctx_bpp32_f0` (27,222 card-only: the 32 bpp scissor and alpha), `tags`' 47,788 86Box-only
+  (13-bit scissors), `combos`' and `snap`'s larger colour errors, most of `multitex2` (64,714 / 61,114).
+- `texcomp` and `chroma`'s coverage is the CL8 replay artefact, not 86Box: the card drew entry DAC_MASK
+  AND V of an uninitialised palette ([rage2dvd-hardware.md](rage2dvd-hardware.md), "Texturing"), 86Box
+  indexes the loaded palette.
+
+Left:
+
+- **Colour ±1, 80.6 million channel values** (92.0 before): 86Box's diffusion is the measured rule
+  exactly, but on the macrun triangles the card's levels don't follow it. In `combos/op0_f0_b0_fog0` (a
+  plain Gouraud triangle, red falling 0.987 a pixel), the rule applied to 86Box's colour at each pixel
+  gives the card's red level for 67% of pixels; with v rounded, with M taken on 8.4 colour, with the
+  carry handed from the previous span, or with the best of 16 start carries for each span, no better
+  than 49–65%. The first pixel of row 52 is red 31 on the card, 30 by the rule (86Box's colour 252.1;
+  31 needs 255). The flat and whole-step spans the rule was measured on can't show what the card does
+  with a fractional increment; that needs a card test (fractional X_INC, known start).
+- **Many of the remaining coverage pixels are this too**: a pixel quantized to 0 on one side counts as
+  not drawn. All of `tags`' and 2,694 of `glblend`'s 2,960 are dark pixels one level apart.
+- **A few edge pixels per stream geometry**: the same pixel in every case drawing that mesh. 250,102 is
+  card-only in every `mipsweep`, `glblend`, `fog` and `multitex` case (170 of `glblend`'s 266 real
+  ones); 169,74 is 86Box-only in every `fog` case; `multitex` and `multitex2` have the same nine pixels
+  in every case (all of `multitex2`'s 774 / 240). At y 102 86Box draws a span from 199 to 251, so a
+  later draw or kill decides that pixel; not followed further.
+- `tex` (202,018 over one level), `glblend` (273,594) and `geom` (121,342): not looked at again.
+- **The PCI RAGE IIC**, where 86Box treats the IIC (`rage2c`) as the Rage II family except for the
+  fields: it keeps 14-bit horizontal scissors on the IIC for Midway TouchMaster II, but a PCI IIC (4756h
+  rev 0x7A) measures 13 bits and SC_LEFT_RIGHT 0x1FFF3FFF clips everything on it, scaler included; it
+  draws source codes 6/7 bitwise, where that IIC takes them as 4/5; and a CL8 draw without DAC_CNTL bit
+  11 there is entry 0 (V = 0). See [rage2c-pci-hardware.md](rage2c-pci-hardware.md). [?] 86Box's
+  onboard IIC machines have the AGP part (475Ah), which hasn't been measured.
 
 ## Leads followed (2026-12-11) [H] [86]
 
@@ -390,7 +460,7 @@ filtering and blending between levels").
 | FCN 1 weight of level L + 1      | eighths of the octave: 32k − 16 (k ≥ 1), 0            | linear fraction of rho in the octave, 8 bits |
 | FCN 3                            | level floor(log2 step), alpha (256 − W) & 0xFF        | the other level by √2, alpha the distance    |
 | CL8 palette                      | the DAC (screen) palette, by DAC ports or TEX_PALETTE | its own store, from TEX_PALETTE only         |
-| CL8 without DAC_CNTL bit 11      | one fixed entry for every texel                       | indexed as usual                             |
+| CL8 without DAC_CNTL bit 11      | entry DAC_MASK AND V for every texel (V 0xD7 / 0x0C)  | indexed as usual                             |
 | Addressing, wrap, TEX_k_OFF      | as 86Box                                              | —                                            |
 
 - The level rule moves the boundaries between levels down by about a fifth (from 1.414 to 1.125 of each
@@ -545,6 +615,10 @@ added and alpha 0, ARGB1555 and RGB565, 36,864 of 36,864 channel values by that 
   dump's case and address columns) and `ZLOG=FILE` logs every Z test and texture kill at those pixels.
   Build the suite standalone with gcc (the suite, `vid_ati_mach64_accel.c`, `_3d.c`, `_idct.c`;
   `-I src/include -I src/cpu -I src -lz -lm -lpthread`).
+- `86box-patches/mach64-macrun-tests.patch` is rebased on master a8b3f3d19 (2026-12-18): since bb969a309
+  the 3D engine needs `video_6to8`, which the suite now defines. A full run on it: `git archive HEAD src
+  tests` into a scratch directory, `git apply` the patch, build as above, `./macrun --data
+  RUN/macrun_86box.bin --out DIR` (41 s). The analysis hook patches are still on their old bases.
 
 Lessons:
 

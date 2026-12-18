@@ -278,6 +278,8 @@ trapezoid; the trailing edge vertical unless stated.
   short of a plain Y walk by T_Y_INC − T_XINC_START, which with the values written was
   0x10000 − (k − 1) × 0x100. [?] Three or more right steps in a row.
 - Aside: GUI_STAT reads 0x00300000 idle throughout.
+- A PCI RAGE IIC (4756h rev 0x7A) measures the same in every case of this section (see
+  [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
 
 ## Trapezoid walk [H]
 
@@ -315,6 +317,8 @@ pcipoke `device-tests/rage2_stall.py`, runs 20261216-095323 and 20261216-095909;
 - **lead = trail** from the start: nothing drawn, every row.
 - **Set-up:** SRC_CNTL 0x1024 with the source sizes 0, or SRC_CNTL 0 with the sizes 1, each draws; with
   neither the trapezoid never starts (fields section).
+- A PCI RAGE IIC (4756h rev 0x7A) draws the same pixels in every case of this section, about 10% faster
+  (see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
 
 ## Dithering [H]
 
@@ -356,6 +360,12 @@ runs in the fill direction; per pixel s = M + e, q = min(top, s >> 4), e = s & 1
 colour unchanged (black added, or source alpha 0 with SRCALPHA / INVSRCALPHA) leaves level L where q of
 its expansion says, L or L ± 1, in either dither mode; with dither off it stays. Every channel value of
 the 12 cases matches (36,864); expanding with a plain shift instead matches 71%.
+- A PCI RAGE IIC (4756h rev 0x7A) measures the same in every case of this section (see
+  [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
+
+- **Dither at an ARGB8888 destination** (DITHER_EN set; the driver turns it off at 24 and 32 bpp) writes
+  the channels scaled down, the same on a PCI RAGE IIC: 0x80 → 0x70, 0x5A → 0x43, 0xFF → 0xE0, 0xA4 → 0x7B
+  (pcipoke `rage2_cl8_fixed.py`, run 20261218-095827). [?] The rule.
 
 ## Alpha writes [H]
 
@@ -379,12 +389,15 @@ with SRCALPHA blending.
   255) replaces it. TEX_AMASK_AEN drops a pixel whose texel alpha bit is 0 (the background stays, alpha
   included); with TEX_AMASK_MODE as well it draws. Without TEX_MAP_AEN the texel's alpha does nothing.
 - **Factor codes 6 and 7** (the Rage Pro's DSTALPHA / INVDSTALPHA) don't read destination alpha: the
-  same pixels over alpha clear and set. They're bitwise, see "Blending and fog".
+  same pixels over alpha clear and set. They're bitwise, see "Blending and fog". On a PCI RAGE IIC
+  source 6/7 are 4/5 (see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
 - **Fog (ALPHA_FOG_EN 2) drew 0** (black, alpha 0) on every row because these cases had both blend
   factors ZERO: fog is a blend with the fog colour, see "Blending and fog".
 - **Alpha 127 and 128 blend the same**: the card's product, see "Blending and fog".
 - **There is no ARGB4444 destination**: DP_PIX_WIDTH destination 15 stalls the 3D engine (all 14 cases;
   an engine reset clears it).
+- A PCI RAGE IIC (4756h rev 0x7A) writes the same alpha in every case of this section; the factor
+  code 6/7 cases' colours differ (see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
 
 ## Blending and fog [H]
 
@@ -405,7 +418,15 @@ pair at 16 alphas (64 cases). All 3,932,160 channel values fit:
 - **Factors** (ALPHA_BLEND_SRC 18:16, ALPHA_BLEND_DST 21:19), "other" being the other side's colour
   channel and a the alpha iterator's integer (or the texel's alpha, see "Alpha writes"):
   0 zero, 1 one (255), 2 other, 3 255 − other, 4 a, 5 255 − a, **6 a OR other, 7 255 − (a AND other)**
-  (bitwise; no destination alpha is read).
+  (bitwise; no destination alpha is read). **A PCI RAGE IIC differs on the source side**: there
+  ALPHA_BLEND_SRC 6 and 7 are 4 and 5 (a, 255 − a); destination 6/7 and everything else in this section
+  are the same (see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
+- **Codes 6/7 are bitwise in every mode tried** (pcipoke `device-tests/rage2_blend67.py`, run
+  20261218-094255, 52 cases; `tools/rage2_blend67_report.py RUN --table 20261216-103847`): the rule above
+  explains every ARGB8888 channel value with a the texel's alpha under TEX_MAP_AEN (as for 4/5), in fog
+  with the fog colour as d (every pair of codes 4–7), and with SCALE_3D_CNTL bit 9 cleared or bit 10 set
+  (no change). At ARGB1555 and RGB565 source 6/7 draw differently from 4/5 too (16 bpp blending itself
+  isn't modelled yet).
 - **Fog (ALPHA_FOG_EN 2) is the same blend with the fog colour, DP_FRGD_CLR, in place of the destination**:
   min(255, T(s, Fsrc) + T(fog, Ffog)), the factors taken from the same fields, "other" for the source
   being the fog colour. The destination isn't read. The Mac driver fogs with SRCALPHA/INVSRCALPHA
@@ -426,6 +447,8 @@ increments); 81 cases.
   before the first row included.
 - **Texturing changes nothing**: shaded, textured and S/T-moving cases write the same pixels and the same
   values. (Unlike S/T, which walk properly only while texturing; see "3D registers".)
+- A PCI RAGE IIC (4756h rev 0x7A) measures the same in every case of this section (see
+  [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
 
 ## Texturing: addressing, mip level, palette [H]
 
@@ -472,8 +495,17 @@ pixel names the texel it read. Filtering is in the next section.
   colour the texture. So a CL8 draw's palette is what the screen shows (ATI's SDK warns that palette
   loads disturb the display).
 - **The index counts only while DAC_CNTL bit 11 is set during the draw.** Without it every texel draws
-  one fixed entry whatever the texture holds: 209 with bit 8 set or nothing, 1 with bit 10 alone [?].
-  Bits 8 and 10 make no difference to a draw with bit 11 set.
+  entry **DAC_MASK AND V**, whatever the texture holds (pcipoke `rage2_cl8_fixed.py`, run
+  20261218-100326). DAC_MASK is the DAC's pixel mask (block 0 + 0xC2, the VGA PEL mask), which this
+  BIOS's POST never writes, so it keeps a power-up value (0x90 in that boot). V is 0xD7 for most of each
+  span and 0x0C for its last 5–7 pixels, where that boundary moves from row to row. Masks 0xFF, 0x5A,
+  0xA5 and 0 drew 0xD7 / 0x0C, 0x52 / 0x08, 0x85 / 0x04 and 0. So the "fixed entries" seen before, 209 on
+  16 December and 128 in an earlier boot on 18 December, fit power-up masks ANDed with 0xD7 (neither
+  mask was read). Z, dither, blending, the map size, an ARGB1555 destination and CLR_CMP_MASK change
+  nothing (run 20261218-095827). With bit 10 alone V reads as 1 (mask 0x5A drew 0). [?] Where V comes
+  from, and whether it is the same in every boot. On a PCI RAGE IIC V is 0 (see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
+- With bit 11 set the mask is ignored (mask 0x0F still drew all 229 entries the texture holds), and bits
+  8 and 10 make no difference.
 - Entries are 8 bits and the texture reads all 8, with the DAC in 6- or 8-bit mode (DAC_CNTL bit 8); a
   6-bit read shows the top 6 bits, and a byte written through the DAC ports in 6-bit mode is stored as
   its low 6 bits shifted up (seen on one entry, the fixed one, run 20261216-144036).
@@ -513,6 +545,8 @@ every 1/256 of a texel shows; a 7-level chain of flat-coloured levels with the s
   (256 − W) & 0xFF, W as for FCN 1: 0 in the first eighth of the octave, then 240, 208, 176, 144, 112,
   80, 48 (read through SRCALPHA blending over black and the product table of "Blending and fog"; the
   same with or without TEX_MAP_AEN). With 3D writing alpha 0 it only shows through blending.
+- A PCI RAGE IIC (4756h rev 0x7A) measures the same in this section and the one above, apart from the
+  fixed CL8 entry (see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
 
 ## For MAME (and 86Box)
 
@@ -523,11 +557,11 @@ every 1/256 of a texel shows; a 7-level chain of flat-coloured levels with the s
 - Engine addresses past the end of VRAM wrap.
 - Texturing (above): first-order S/T increments without their low 5 bits at every step, second-order
   terms in full; the 9/8 level rule; CL8 through the DAC
-  palette, indexed only while DAC_CNTL bit 11 is set; bilinear with a 3-bit fraction; the alpha mask from
+  palette, indexed only while DAC_CNTL bit 11 is set (else entry DAC_MASK AND V, see above); bilinear with a 3-bit fraction; the alpha mask from
   the point-sampling texel; FCN 1 and FCN 3 in eighths of an octave.
 - Z per pixel (above): the plane, truncated, whatever the mode.
 - Blending and fog (above): two products from the measured table, added and saturated; codes 6/7
-  bitwise; fog is the blend with DP_FRGD_CLR as the destination.
+  bitwise (source 6/7 = 4/5 on a PCI RAGE IIC); fog is the blend with DP_FRGD_CLR as the destination.
 - Alpha writes (above): 3D writes alpha 0, always; alpha is only a blend factor (iterator or texel)
   and, with TEX_AMASK_AEN, a pixel mask. No ARGB4444 destination.
 - Dithering (above): one quantizer, M(v) plus the ordered rank or a per-span 4-bit carry; blending
@@ -554,12 +588,16 @@ every 1/256 of a texel shows; a 7-level chain of flat-coloured levels with the s
 - ~~What triggers the stall.~~ Done: a long draw, see "Trapezoid walk".
 - ~~Fog's colour; the blend arithmetic; factor codes 6 and 7.~~ Done, see "Blending and fog".
 - A closed form for the blend product T(x, f) (the measured table is exact).
-- Texturing: DAC_CNTL bit 10 (a fixed entry 1 without bit 11); TEX_PALETTE writes without the DAC_CNTL
+- CL8 without DAC_CNTL bit 11: where V (0xD7, 0x0C at span ends) comes from, and whether it changes
+  between boots; read the mask and V in a few more boots (`rage2_cl8_fixed.py` mask_ff, base).
+- Texturing: DAC_CNTL bit 10 (V = 1 without bit 11); TEX_PALETTE writes without the DAC_CNTL
   bits; filtering of CL8 and of non-square maps (not tested); trilinear over a real two-pass draw; whether
   the mip level's step is the increment with or without its low 5 bits (the level tests used clean steps).
 - Blending into 16 bpp: presumably the destination expanded by bit replication (as in "Dithering"),
   T, then the dither; not yet checked beyond the equal-destination cases.
-- The diffusion rule against the macrun triangles' surfaces (Gouraud, fractional interpolators).
+- The diffusion rule against the macrun triangles' surfaces (Gouraud, fractional interpolators): it
+  doesn't fit them (67% of red levels in a plain Gouraud triangle, with 86Box's colour; see
+  rage2dvd-86box.md, "86Box master a8b3f3d"). Next: spans with a fractional X_INC from a known start.
 - Whether Z doubles the time a walked pixel takes (phase 383: 0.82 s against 0.42 s predicted).
 - ~~The scissor width of the 2D engine and whether the scaler is scissored.~~ Done: 13 bits, and
   scissored, see "Coordinate and scissor fields". ~~The same suite on a PCI RAGE IIC (4756h).~~ Done
