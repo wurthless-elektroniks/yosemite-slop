@@ -121,6 +121,8 @@ registers, applies the driver's inherited state, replays, waits idle and reads b
   takes about 0.98 s to draw (see "Trapezoid walk"): the replay's 200 ms FIFO wait gave up and reset the
   engine. A PCI RAGE IIC times out on the same two cases (see
   [rage2c-pci-hardware.md](rage2c-pci-hardware.md), which also compares its replay with this card's).
+- **Every case can now be drawn from its register writes, pixel for pixel** (2026-12-21; see "The rules against
+  the macrun streams" below). A slip starts with a single pixel: one Z value differs, and the carry jumps there.
 
 ## Coordinate and scissor fields [H]
 
@@ -190,8 +192,14 @@ Trapezoids (3D, both edges vertical: ERR −1, INC 0):
   ignored (0x2010 and 0x4010 draw to 16). With bit 31 clear the previous TRAIL_X is kept.
 - **Crossed edges aren't skipped.** Lead 0 with TRAIL_X −16, −4080 or −4096, filling left to right,
   fills the whole scissor (0..63): the row runs right from the lead until X, wrapping at 13 bits,
-  reaches the trail; lead = trail draws nothing (see "Trapezoid walk"). [?] The wrapped part left of 0
-  (the scissor started at 0).
+  reaches the trail; lead = trail draws nothing (see "Trapezoid walk"). **The wrapped part is drawn like any other
+  pixel**: with the scissor reaching left of 0, a pixel at X −n is written at the row's start address − n pixels (the end
+  of the row above), Z at the same place in the Z buffer, and one past the pitch in the row below. There is no clamp at 0
+  and no stop at the pitch, only the scissor: TRAIL_X −16 with the scissor at −64 draws −64..−17 too, and with the scissor
+  at −4096..4095 a row draws all 8,176 pixels but [trail, lead), rows before and after its own. Colour and Z step, and
+  the dither carry runs, through the whole wrapped part, in both fill directions and with lead and trail both negative
+  (pcipoke `rage2_crossed.py`, run 20261221-160343: all 13 cases exact against the register-level renderer, colour and Z,
+  on both cards).
 - **After a 2D fill or a scaler draw** DST_X and DST_Y keep the start position, and DST_WIDTH and DST_HEIGHT
   the size (a fill at (5, 2) of 4 × 1 leaves 5, 2, 4, 1; 0x2008 rows from Y 0 leave DST_Y 0), as on the PCI
   RAGE IIC: the same values in all 93 cases (run 20261221-091729).
@@ -701,6 +709,16 @@ pixel names the texel it read. Filtering is in the next section.
     X_INC2, Y_INC2 and XY_INC2 keep theirs and carry them into XI, YI and XINC, whose low bits are
     dropped only where they are added. The registers keep all bits (27:0 and 26:0).
   - Right to left (DST_X_DIR clear), the span counts from the lead pixel in the same way.
+  - **Where a row's step falls among the lead edge's** (fitted on the macrun streams, 2026-12-21): when the span
+    runs the way the lead steps (TRAP_FILL_DIR = DST_X_DIR, the lead moving into the span), S and T take every lead
+    step of the row first and the row's step last; when it runs the other way, the row's step first, then the lead
+    steps. In exact arithmetic the order doesn't matter; with the low bits dropped at every addition it moves a
+    texel boundary by a unit now and then. Steps before the first row come before any row step, and the steps after
+    the last row belong to the trapezoid that drew it (the next trapezoid carries on from there).
+  - **A span that runs against the direction of the increments** (TRAP_FILL_DIR ≠ DST_X_DIR: the lead moving away
+    from the span) steps by X_INC2 + NOT XINC, that is X_INC2 − XINC − 1, then adds X_INC2 to it at every pixel
+    as usual: the negation is a NOT without the +1. It shows only where a point lands exactly on a texel boundary, which
+    decided 19 cases of the tex group.
   - A second trapezoid drawn straight after, with no new S/T writes, carries on from where the first
     left S, XINC and YI.
   - In size: dropping the low bits moves an edge by one pixel at most over a 64-pixel span (an
@@ -711,6 +729,11 @@ pixel names the texel it read. Filtering is in the next section.
 - The level is the largest L with step ≥ 9/8 × 2^(L − 1) level-0 texels, at most the chain's last:
   level 1 from 1.125 texels a pixel, 2 from 2.25, 3 from 4.5, 4 from 9. Ramps along S, along T and down
   the rows cross at exactly those values.
+- **The step down the rows follows the span too** (fitted on the macrun streams, 2026-12-21): at the k-th pixel of a
+  span it is Y_INC + k × (XY_INC2 AND NOT 127), the second-order term without its low 7 bits, subtracted instead
+  for a span that runs against the increments (TRAP_FILL_DIR ≠ DST_X_DIR), which also starts one term in (k + 1).
+  The steps along X are XINC as walked, low bits included. Without this ten of the tex group's mipmapped cases miss;
+  with it all are exact.
 - The step is the largest of the four: S and T along X (the step out of the pixel, XINC_START + k ×
   X_INC2, so the level changes along a quadratic span) and S and T down the rows (the row's Y_INC). Not
   a vector length and not a sum.
@@ -753,7 +776,7 @@ pcipoke `device-tests/rage2_light.py`, run 20261221-111621, 29 cases on each car
 on ARGB8888, texel and shaded colour over all 256 values each, and noise in everything. Every pixel exact, both cards the same.
 
 SCALE_3D_CNTL 23:22, with c the texel's colour, i the shaded (iterated) one, ta and ia their alphas, T the blender's product
-("Blending and fog"), and a = ta if TEX_MAP_AEN is set, else ia:
+("Blending and fog"), and a = ta if TEX_MAP_AEN is set (and TEX_AMASK_AEN clear, see below), else ia:
 
 | Function   | Colour, TEX_MAP_AEN set                 | Colour, TEX_MAP_AEN clear | Alpha for the blender |
 |------------|-----------------------------------------|---------------------------|-----------------------|
@@ -767,6 +790,14 @@ SCALE_3D_CNTL 23:22, with c the texel's colour, i the shaded (iterated) one, ta 
 - Decal without TEX_MAP_AEN isn't a decal: the shaded colour drops out.
 - Blending, fog and dither come after, on the lit colour.
 - Texels expand by bit replication, ARGB1555, RGB565 and ARGB4444; the 1555 alpha bit is 0 or 255.
+- **With TEX_AMASK_AEN set the texel's alpha is only the mask** (the macrun streams, 2026-12-21): the blender, the fog
+  and functions 0, 1 and 3 get ia, as without TEX_MAP_AEN. Under TEX_BLEND_FCN 3 they get its weight instead, mask or not
+  (see "Texturing: filtering and blending between levels"). Decal still weighs by ta (the streams' decal cases, op4, come
+  out exact with ta and not with ia). The Mac driver sets the mask with every alpha-mapped texture, so in practice its
+  blends and fog use the shaded alpha, or under TEX_BLEND_FCN 3 the weight. Without that rule most of the streams' textured
+  cases with blending or fog miss (combos, glblend, the fog groups); with it every one is exact. (rage2_light.py drew
+  without the mask, so its findings stand.) A pixel the mask kills still adds to the dither carry with the colour it would
+  have drawn, blended or fogged with ia.
 
 ## Texturing: filtering and blending between levels [H]
 
@@ -784,26 +815,122 @@ every 1/256 of a texel shows; a 7-level chain of flat-coloured levels with the s
 - **Alpha isn't filtered**: the blender, the decal function and the alpha mask get the alpha of the texel *holding* the coordinate, the
   point-sampling texel without the half-texel offset (ARGB8888 and ARGB4444). TEX_LIGHT_FCN works on the filtered colour.
 - **When it filters**: BILINEAR_TEX_EN (SCALE_3D_CNTL bit 25) filters only while magnifying, TEX_BLEND_FCN
-  2 (bits 27:26) only while minifying; with FCN 2 alone a magnified texture is point sampled.
+  2 (bits 27:26) only while minifying. **With TEX_BLEND_FCN 2 or 3 and BILINEAR_TEX_EN clear, a magnified pixel isn't
+  written at all** (corrected 2026-12-21, `rage2_trilinear.py`: every pixel below a step of 1.0 keeps the background, both
+  cards; 86Box's comment said as much). It is still filtered: it moves the dither carry with the bilinear colour, as if
+  BILINEAR_TEX_EN were set (`unwritten_carry`, run 20261221-152149: every pixel of 11 bands drawn after 12 unwritten
+  rows). This said "point sampled" before: the case it came from drew on a black background,
+  where nothing drawn and black texels look alike.
   Magnification ends at a step of exactly 1.0 level-0 texels a pixel (0.998 is filtered, 1.0 isn't), so
   between 1.0 and the level-1 threshold (1.125, see the previous section) the largest map is minified.
 - **The alpha mask while filtering** (TEX_MAP_AEN, TEX_AMASK_AEN): a pixel is dropped exactly when the
   texel *holding* its coordinate (the point-sampling texel, no half-texel offset) has its alpha bit
   clear; the pixels drawn are filtered as usual, the masked texel's colour included. NEAREST_TEX_VIS
   (bit 9) makes no difference here.
+- **The mask reads one bit: the lowest of the alpha** (2026-12-21, `rage2_trilinear.py`): an ARGB8888 texel is dropped when
+  bit 24 is clear, whatever the rest of its alpha (an alpha of 254 kills, 1 doesn't; every pixel of three cases with noise
+  alphas). With ARGB1555 that is the alpha bit; with ARGB4444 bit 12 (`mask_4444`, run 20261221-152149, every pixel). The texel is the
+  point-sampling one at the level drawn: level L for FCN 1 at weight 0 and for FCN 3, level L + 1 for FCN 1 above 0.
 - **TEX_BLEND_FCN 0 and 2** take the level by the 9/8 rule (previous section).
 - **TEX_BLEND_FCN 1** blends the nearest texels of level L = floor(log2 step) and L + 1. With k the eighth
   of the octave the step is in (k = floor(8 (step − 2^L) / 2^L)), level L + 1 weighs W = 32k − 16 out of
   256 for k ≥ 1 and 0 for k = 0 (constant within each eighth); with w = W / 16 the colour is
   **((c (16 − w) >> 3) + (c' w >> 3) + 1) >> 1**, c from level L and c' from level L + 1 (corrected 2026-12-21: a plain rounded lerp gives only 152
   of the 256 pixels of a row, this all of them) (255 → 239, 207, 175, 143, 112, 80, 48, then level L + 1 at the next power
-  of two). BILINEAR_TEX_EN changes nothing on these flat levels. The texel's alpha is untouched.
+  of two). **Both levels are point sampled**, BILINEAR_TEX_EN set or not (noise, 2026-12-21). **Alpha and mask follow the
+  weight**: the texel of level L while it is 0, of level L + 1 from the second eighth on, unblended (every pixel of
+  `rage2_trilinear.py` fcn1_alpha and fcn1_mask; the flat levels before had the same alpha on every level and couldn't tell).
 - **TEX_BLEND_FCN 3** draws level L = floor(log2 step) (no 9/8 bias) with the texel's alpha replaced by
   (256 − W) & 0xFF, W as for FCN 1: 0 in the first eighth of the octave, then 240, 208, 176, 144, 112,
   80, 48 (read through SRCALPHA blending over black and the product table of "Blending and fog"; the
   same with or without TEX_MAP_AEN). With 3D writing alpha 0 it only shows through blending.
+  **Level L is filtered bilinearly** (noise, 2026-12-21; without BILINEAR_TEX_EN too, minified). **While magnified the weight
+  is 0, so the alpha is 0** (and without BILINEAR_TEX_EN nothing is drawn, above).
+  **The weight is the alpha almost everywhere it is used** (`rage2_trilinear.py` alpha cases, every pixel): what the blender
+  and fog get, with TEX_MAP_AEN or without and with the alpha mask on too (where otherwise the shaded alpha goes, see
+  "Lighting a texture"); light function 3's factor; and in a decal without TEX_MAP_AEN, T(c, weight) in place of T(c, ia).
+  Only a decal under TEX_MAP_AEN still weighs texel against shade by the texel's real alpha, and its blender still gets the
+  weight. The mask still reads the texel.
+- **The Mac driver's trilinear** (SCALE_3D_CNTL 0x5E290285: FCN 3, BILINEAR_TEX_EN, mask on, no blending) is therefore
+  level L = floor(log2 step), bilinear, and nothing else: the weight goes nowhere. With blending on (0x5E290A85) the weight
+  is the source alpha, so a second pass would blend level L + 1 over it, the "two-pass trilinear" ATI's names suggest. The
+  RAVE driver draws one pass. Both exact on both cards, ARGB1555 with error diffusion.
+- **Maps that aren't square** (runs 20261221-150805, -152149 and -155358, the last two with known noise after the maps;
+  64 × 16, 16 × 64, 16 × 128, 8 × 64, 4- and 2-byte texels): exact while both sides have texels, and **exact past the
+  short side's last level too, every pixel, both cards**. There the exponent (log2 side − level) is negative, 15 or 14 in
+  4 bits, and goes through a decoder that is right only for 0 to 10:
+  - for 0 to 10 the row pitch is 2^e and the coordinate is masked to e bits;
+  - otherwise the pitch is several shifts ORed: as if lines 0–7 decoded the low 3 bits (but not for 8 to 10), line 8
+    fired on bit 3 alone, line 9 on bits 3 and 0, line 10 on bits 3 and 1, and the row number v were ORed in at every line
+    that fires. **15 (one level past) gives shifts 7, 9 and 10**: rows 1, 2, 3 at 1664, 3328, 3968 texels (0x680, 0xD00,
+    0xF80, the last an OR, not a sum). **14 (two levels past) gives 6 and 10**: row 1 at 1088. The height field and the
+    texel size don't enter;
+  - the coordinate is masked to the lowest shift's bits: 7 bits one level past, 6 two levels past. So a 2 × 1 level read
+    at row 1 reads the two texels after it; a 1 × 1 level's neighbour half a texel back (−1) reads 63 texels on.
+
+  Bilinear neighbours come from the coordinate before masking, so −1 wraps to the far end; S and T count only in their
+  low 26 bits. Drivers get here only by minifying a non-square map past its short side.
+- **CL8** minified and filtered, all four functions: exact, as any 8-bit map (palette loaded through the DAC, DAC_CNTL bit 11
+  set while drawing).
+- Measured with pcipoke `device-tests/rage2_trilinear.py`, runs 20261221-150805, -152149 and -155358 (54 cases on each
+  card); `tools/rage2_trilinear_report.py RUN` draws each case again with `tools/rage2_render.c`. On the PCI RAGE IIC every
+  case is exact (but for the first run's reads past its maps, into memory it hadn't set). On the II+DVD the same, but
+  for a few pixels: **a misread in this card's minified bilinear texture fetches**, not a rule (see "A flaky texture fetch
+  on this card" below).
 - A PCI RAGE IIC (4756h rev 0x7A) measures the same in this section and the one above, apart from the
   fixed CL8 entry (see [rage2c-pci-hardware.md](rage2c-pci-hardware.md)).
+
+## A flaky texture fetch on this card [H]
+
+pcipoke `device-tests/rage2_vram_weak.py`, run 20261221-154429, both cards; `tools/rage2_vram_weak_report.py RUN`.
+
+- **What was seen**: in `rage2_trilinear.py` (runs 20261221-150805 and -152149) every II+DVD-only stray pixel, green 1 to 3
+  higher than the rule, is the texel 0xC66516E3 at VRAM 0x305150 read with its bit 11 set, in a bilinear fetch.
+- **It's not the memory cell.** The same word, holding that value, 0, or all ones but bit 11, read 12,200 times a value by
+  the CPU (singles, 64-byte blocks, after 2 s), copied 200 times by the 2D engine, point sampled and bilinear magnified
+  (20,480 fetches): never wrong. All 4 MB filled with four patterns and read twice: no wrong dword anywhere.
+- **It's minified bilinear fetches of that data, wherever it lies.** A 16 × 16 map with 0xC66516E3 as a texel, drawn 20
+  times bilinear minified (TEX_BLEND_FCN 2, about 2 texels a pixel): 17 odd pixels with the word at 0x305150 and 32 with it
+  at 0x345150, 49 of 7,680 fetches (0.6%), each exactly that texel with bit 11 set. Point sampled minified: none. Other
+  texels with bit 11 clear, thousands of them in the trilinear runs: none. So it depends on the data and on the minified
+  bilinear access pattern, not on the address. [?] What about 0xC66516E3 (bit 11 a lone 0 between 1s at bits 12 and 10 is
+  common in noise, so it isn't that alone; the words fetched just before may matter).
+- **The PCI RAGE IIC never does it** (the same cases, every pixel steady). One card can't tell a fault of this board, such
+  as marginal memory timing, from the chip's margin. Not to be emulated.
+- **What it means for the results**: only bilinear minified fetches on the II+DVD are at risk, as a rare single pixel with
+  one channel's low bits off. Every rule on this page was fitted to exact equality and checked on the IIC, which shows
+  none of it, and the macrun replays of this card are exact; so no finding rests on it. A II+DVD-only stray pixel in a
+  minified bilinear draw is to be suspected first. pcipoke's boot VRAM test doesn't catch it, and couldn't: it's not the
+  memory.
+
+## The rules against the macrun streams [H]
+
+pcipoke `tools/rage2_render.c` draws from register writes alone by the rules on this page (trapezoids, lines, 2D fills,
+copies and host data, textures, Z, mask, lighting, fog, blending, dithering; `tools/rage2_render.py` for other reports);
+`tools/macrun_replay.py RUN...` draws every macrun stream with it and compares each surface the card saved, byte for byte.
+On run 20261210-135737 (this card) and 20261218-082339 (a PCI RAGE IIC):
+
+| Groups                                                                           | Cases | Exact on both cards                |
+|----------------------------------------------------------------------------------|-------|------------------------------------|
+| combos, fog, fog2, fog3, fogorder, glblend, init, mipsweep, multitex, multitex2, | 2,481 | all (14 CL8: all but colour)       |
+| prims, ptrprobe, state2, tags, tex, texcomp, chroma (CL8 left out)               |       |                                    |
+| snap                                                                             | 8     | all, in at least one of seven runs |
+| geom                                                                             | 70    | 65, in at least one of seven runs  |
+
+About 270 million pixels walked. The geom and snap cases that miss in one run and not in another are slips (see
+"Dithering"); the five never exact in seven runs are the four off-screen ones and any_040, which slip in every run, at a
+different place each time. Each slip begins with one pixel whose Z differs. The 14 CL8 cases are right except in colour:
+the runs drew them with DAC_CNTL bit 11 clear, so the card shows one fixed entry (see "Texturing").
+
+Rules found on the way (each written up in its section above): where a row's S/T step falls among the lead edge's, the NOT
+in a span that runs against the increments, the step down the rows along a span for the mip level, and the alpha mask
+taking the texel's alpha away from the blender and fog. A DEC term outside 18 bits (geom edge_cases, -144000) works
+through the wrap, as "Trapezoid walk" says.
+
+**Trilinear as the driver draws it.** The only stream that asks for it (mipsweep/int104=2703, GL_LINEAR_MIPMAP_LINEAR:
+SCALE_3D_CNTL 0x5E290285, TEX_BLEND_FCN 3, BILINEAR_TEX_EN, mask on, no blending, one pass) never minifies: every pixel is
+magnified, so it draws exactly what TEX_BLEND_FCN 2 does (the same surface as mipsweep/base, CRC for CRC). Minified, it
+draws level L bilinear and the weight goes nowhere: see "Texturing: filtering and blending between levels".
 
 ## For MAME (and 86Box)
 
@@ -815,7 +942,10 @@ every 1/256 of a texel shows; a 7-level chain of flat-coloured levels with the s
 - Texturing (above): first-order S/T increments without their low 5 bits at every step, second-order
   terms in full; the 9/8 level rule; CL8 through the DAC
   palette, indexed only while DAC_CNTL bit 11 is set (else entry DAC_MASK AND V, see above); bilinear with a 3-bit fraction, V then U; the alpha mask from
-  the point-sampling texel; FCN 1 and FCN 3 in eighths of an octave.
+  the point-sampling texel and its alpha's lowest bit; FCN 1 and FCN 3 in eighths of an octave, FCN 1 point sampled with
+  alpha from level L + 1 above weight 0, FCN 3 bilinear with its weight as the alpha; FCN 2 and 3 without BILINEAR_TEX_EN
+  draw nothing while magnified (but move the carry, filtered); past a non-square map's short side the 4-bit exponent goes
+  through a decoder right only for 0 to 10 (row pitch an OR of shifts, see above).
 - Z per pixel (above): the plane, truncated, whatever the mode.
 - Lighting a texture (above): modulate and decal use the blender's product, after the filter; alpha is never filtered.
 - Blending and fog (above): two products T, added and saturated, the same at 16 bpp and then dithered; codes 6/7
@@ -831,6 +961,9 @@ every 1/256 of a texel shows; a 7-level chain of flat-coloured levels with the s
 - A trapezoid takes time on the card (every pixel walked, scissored or not: 1 engine clock untextured, 2 with Z, about 3
   point sampled, 6 bilinear, and a cost for each row, see "Time a pixel, by mode"): a huge off-screen triangle keeps GUI_STAT
   busy for a second. Edge errors wrap at 18 bits.
+- A crossed row (edges crossed, X wrapping at 13 bits) draws everything but [trail, lead) that the scissor lets through,
+  at negative X and past the pitch too, written at row start + x with no clamp: MAME's second span for such a row is the
+  wrapped part, clipped by the scissor only (see "Coordinate and scissor fields").
 - From the replay against 86Box (see [rage2dvd-86box.md](rage2dvd-86box.md), "Leads followed"), each
   confirmed on the card's surfaces: the 3D engine's horizontal scissors are 13 bits signed (SC_RIGHT
   0x1FFF clips everything); Y (DST_Y_X, SC_TOP_BOTTOM) is 15 bits signed and rows above 0 still draw,
@@ -845,6 +978,9 @@ every 1/256 of a texel shows; a 7-level chain of flat-coloured levels with the s
   the pixel, drawn colours and Z clamped (not wrapped) at both ends, S/T walked properly only when
   texturing.
 - MAME's atirage has no 3D; the replay has been compared with 86Box instead, see [rage2dvd-86box.md](rage2dvd-86box.md).
+- A reference: pcipoke `tools/rage2_render.c` (about 600 lines of C) draws every macrun stream as the cards do, slips and
+  CL8 colours aside (see "The rules against the macrun streams"). An emulator can be checked against it surface for
+  surface, or against the cards' runs with `tools/macrun_replay.py`.
 
 ## Open
 
@@ -854,21 +990,24 @@ every 1/256 of a texel shows; a 7-level chain of flat-coloured levels with the s
 - CL8 without DAC_CNTL bit 11: where V comes from. ~~Whether it changes between boots.~~ It does (0xD7,
   then 0x53), see "Texturing".
 - Texturing: DAC_CNTL bit 10 (V = 1 without bit 11); TEX_PALETTE writes without the DAC_CNTL
-  bits; filtering of CL8 and of non-square maps (not tested); trilinear over a real two-pass draw; whether
-  the mip level's step is the increment with or without its low 5 bits (the level tests used clean steps).
+  bits. ~~Filtering of CL8 and of non-square maps, TEX_BLEND_FCN 1 and 3 on minified noise, what the mask and blender get
+  from FCN 3.~~ Done 2026-12-21, see "Texturing: filtering and blending between levels", non-square maps past their short
+  side included. ~~Whether the mip level's step is the
+  increment with or without its low 5 bits.~~ Found 2026-12-21: XINC as walked, and Y_INC plus XY_INC2 without its low 7
+  bits along the span, see "Texturing".
 - ~~Blending into 16 bpp; what a cut pixel reads as its destination.~~ Done 2026-12-21, see "Blending and fog".
 - ~~TEX_LIGHT_FCN, the blender's alpha, filtered alpha.~~ Done 2026-12-21, see "Lighting a texture".
 - ~~The diffusion rule against the macrun triangles' surfaces.~~ Done 2026-12-21: exact, once the carry
   runs on from span to span, see "Dithering".
-- What makes the diffusion carry slip now and then.
+- What makes the diffusion carry slip now and then. Each slip starts at one pixel whose Z differs (2026-12-21).
 - Times of lines, of host data, and of any draw while the CRTC fetches the screen; whether they depend on where colour, Z and
   texture lie in VRAM.
 - ~~The scissor width of the 2D engine and whether the scaler is scissored.~~ Done: 13 bits, and
   scissored, see "Coordinate and scissor fields". ~~The same suite on a PCI RAGE IIC (4756h).~~ Done
   2026-12-17: the same widths, 0x1FFF3FFF clips the scaler too, see
   [rage2c-pci-hardware.md](rage2c-pci-hardware.md).
-- Trapezoids: the wrapped part of a crossed row left of 0 (lead = trail and the source set-up are
-  done, see "Trapezoid walk").
+- ~~Trapezoids: the wrapped part of a crossed row left of 0.~~ Drawn like any other pixel, before the row's start
+  (2026-12-21, see "Coordinate and scissor fields").
 - Lines: whether a last pixel left out by DST_LAST_PEL adds to the dither carry; blending, fog and alpha on lines; colour
   patterns; in the 3D engine, a DEC that leaves the error at exactly 0.
 - The scaler: which of the duplicated pitch and increment addresses it reads.

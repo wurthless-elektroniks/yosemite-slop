@@ -326,6 +326,10 @@ None of the parameters change anything on RAGE IIC: modes 2–4 always feed a co
 
 The older chips' hardware fog arithmetic therefore can't be tested from the Mac side.
 
+A recording of Nanosaur on a real RAGE II Mac shows no fog, as this predicts
+(https://www.youtube.com/watch?v=XsqwlRAQ4OQ; noted 2026-12-21). Recordings of iMac G3s that do show fog are most
+likely of later models: the slot-loading iMacs have a Rage 128, and the last tray-loading ones a Rage Pro.
+
 ### Pro family, hardware fog (opaque draws)
 
 SPEC_ARGB alpha = fog factor F (255 = no fog), from eye depth w = 1/invW at the default parameters:

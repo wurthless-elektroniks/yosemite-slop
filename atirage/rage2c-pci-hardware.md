@@ -184,6 +184,21 @@ its own and the rest was rerun). Compared with the II+DVD's run 20261210-135737 
     V's 0x0C band at span ends). This card's image (run 20261218-082339) fits its own entry 0 the same
     way (98.8% within 1). tex cl5/cl6 and chroma cl8 follow the same path.
 
+- **Drawn from the register writes, the same as the II+DVD (2026-12-21).** pcipoke `tools/macrun_replay.py` draws every
+  stream by the rules in [rage2dvd-hardware.md](rage2dvd-hardware.md) ("The rules against the macrun streams", with source
+  factors 6/7 as 4/5) and matches run 20261218-082339 as closely as the II+DVD's run: every case outside geom and snap exact,
+  the CL8 colours aside; geom and snap exact in at least one of six runs on this card except the off-screen cases and
+  any_040, which slip in every run.
+
+- **Crossed trapezoid rows left of 0 and past the pitch (2026-12-21)**: drawn as on the II+DVD, all 13 cases exact,
+  colour and Z (pcipoke `rage2_crossed.py`, run 20261221-160343).
+
+- **TEX_BLEND_FCN 1 and 3, CL8 and non-square maps on minified noise (2026-12-21)**: the same rules as the II+DVD, every
+  case exact (pcipoke `rage2_trilinear.py`, runs 20261221-150805, -152149 and -155358; non-square maps past their short
+  side included, once the memory after the maps was known), without the II+DVD's few stray green pixels (see
+  rage2dvd-hardware.md, "A flaky texture fetch on this card"). See [rage2dvd-hardware.md](rage2dvd-hardware.md),
+  "Texturing: filtering and blending between levels".
+
 ## The round-1 suites [H] (2026-12-18)
 
 The suites written for the II+DVD (see [rage2dvd-hardware.md](rage2dvd-hardware.md), sections named
