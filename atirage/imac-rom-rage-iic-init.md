@@ -83,23 +83,25 @@ the registers' logical values. The offsets are the usual block-0 byte offsets.
    |----|-----------|---------------|-------|
    | 1  | 0x00      | MPLL_CNTL     | 0xCD  |
    | 2  | 0x01      | VPLL_CNTL     | 0xD5  |
-   | 3  | 0x16      | ? [?]         | 0xCC  |
+   | 3  | 0x16      | SPLL_CNTL1    | 0xCC  |
    | 4  | 0x07      | VCLK0_FB_DIV  | 0xDA  |
    | 5  | 0x06      | VCLK_POST_DIV | 0x03  |
    | 6  | 0x02      | PLL_REF_DIV   | 0x1F  |
    | 7  | 0x05      | PLL_VCLK_CNTL | 0x03  |
    | 8  | 0x04      | MCLK_FB_DIV   | 0xB5  |
-   | 9  | 0x15      | ? [?]         | 0xA4  |
+   | 9  | 0x15      | SCLK_FB_DIV   | 0xA4  |
    | 10 | 0x0B      | PLL_EXT_CNTL  | 0x01  |
-   | 11 | 0x17      | ? [?]         | 0x10  |
+   | 11 | 0x17      | SPLL_CNTL2    | 0x10  |
    | 12 | 0x03      | PLL_GEN_CNTL  | 0x64  |
 
-   On the RAGE II+DVD the PLL index wraps at 16, so 0x15–0x17 land on PLL 5–7 there; whether the IIC
-   really has registers at 0x15–0x17 is unknown (`rage2dvd-hardware.md`).
+   On the RAGE II+DVD the PLL index wraps at 16, so 0x15–0x17 land on PLL 5–7 there. The PCI RAGE IIC has
+   registers of its own there, a second PLL called SCLK ([rage2c-pci-hardware.md](rage2c-pci-hardware.md), "Clocks").
 
    Then it waits 6 ms. The FCode computes MCLK as 2 × 14.318 MHz × MCLK_FB_DIV / PLL_REF_DIV / 2^(PLL_EXT_CNTL
    & 7) = 2 × 14.318 × 181 / 31 / 2 ≈ **83.6 MHz**. So the reference is assumed to be 14.31818 MHz, and bits
-   2:0 of PLL 0x0B are the MCLK post divider.
+   2:0 of PLL 0x0B are the MCLK post divider. By ATI's later register guides that is the memory's clock (XCLK):
+   PLL_GEN_CNTL 0x64 (6:4 = 6) runs the engine from SCLK instead, 2 × 14.318 × 164 / 31 / 2 ≈ **75.7 MHz**
+   (calculated; on the PCI card the same reading of its registers was confirmed by timing the engine).
 5. DLL (PLL 0x0C, DLL_CNTL [N]). For SDRAM/SGRAM (type & 4): 0xA6, 0xE6, wait 6 ms, 0xA6, wait 6 ms. Other
    types: 0xE2, then 0xA0.
 6. SDRAM/SGRAM mode setup on EXT_MEM_CNTL byte 0 (0xAC), only when type & 4. With v = the current byte:

@@ -166,14 +166,20 @@ dither change ("before"):
 
 Left:
 
-- **Colour ±1, 80.6 million channel values** (92.0 before): 86Box's diffusion is the measured rule
-  exactly, but on the macrun triangles the card's levels don't follow it. In `combos/op0_f0_b0_fog0` (a
+- **Colour ±1, 80.6 million channel values** (92.0 before). **Explained 2026-12-21: 86Box restarts the
+  carry at every span, as these notes then said, and the card never does.** It has to carry on from span to
+  span, trapezoid to trapezoid and triangle to triangle, and count every walked pixel, scissored and
+  Z-failed ones too; drawn that way from the streams' registers, whole cases come out exact
+  (rage2dvd-hardware.md, "Dithering"; pcipoke `tools/macrun_diffusion.py`). The restart is right only with
+  DITHER_INIT set, which is when 86Box restarted it before bb969a309. Not yet tried in 86Box itself. The
+  notes from before that, for the record: 86Box's diffusion is the rule as first measured,
+  but on the macrun triangles the card's levels don't follow it. In `combos/op0_f0_b0_fog0` (a
   plain Gouraud triangle, red falling 0.987 a pixel), the rule applied to 86Box's colour at each pixel
   gives the card's red level for 67% of pixels; with v rounded, with M taken on 8.4 colour, with the
   carry handed from the previous span, or with the best of 16 start carries for each span, no better
   than 49–65%. The first pixel of row 52 is red 31 on the card, 30 by the rule (86Box's colour 252.1;
-  31 needs 255). The flat and whole-step spans the rule was measured on can't show what the card does
-  with a fractional increment; that needs a card test (fractional X_INC, known start).
+  31 needs 255, or a carry from the row before, which is what it was; the tries with a carry handed on
+  used 86Box's colours, and any difference there stays in the carry from then on).
 - **Many of the remaining coverage pixels are this too**: a pixel quantized to 0 on one side counts as
   not drawn. All of `tags`' and 2,694 of `glblend`'s 2,960 are dark pixels one level apart.
 - **A few edge pixels per stream geometry**: the same pixel in every case drawing that mesh. 250,102 is
@@ -366,14 +372,14 @@ after); colour, alpha and Z stepping by rows × Y_INC + lead steps × X_INC, wra
 
 pcipoke's `rage2_stall` suite (runs 20261216-095323 and 20261216-095909); the card's side is in
 [rage2dvd-hardware.md](rage2dvd-hardware.md), "Trapezoid walk". The macrun stall in geom `edge_cases`
-is a triangle that takes the card 820 ms. 86Box agrees on the spans of a 200-row 45-degree triangle and
+is a triangle that takes the card about 0.98 s. 86Box agrees on the spans of a 200-row 45-degree triangle and
 16 variants of it, on lead = trail drawing nothing and on the zero-error tie. Where it doesn't:
 
 | Behaviour                                 | RAGE II+DVD                                  | 86Box (GT-B)                                  |
 |-------------------------------------------|----------------------------------------------|-----------------------------------------------|
 | Edge error arithmetic                     | 18 bits, wrapping                            | 18-bit fields sign-extended, then summed wide |
 | An edge term outside ±131,071 (phase 383) | wraps back: the triangle draws as meant      | a positive DEC: one step a row; other edges   |
-| Time to draw                              | every pixel of every row walked, ~13 ns each | immediate                                     |
+| Time to draw                              | every pixel walked, a clock each (15 ns)     | immediate                                     |
 | Crossed rows                              | everything but [trail, lead)                 | nothing                                       |
 
 - Phase 383 by the card's rule ends with DST_X 2372, by 86Box's at −3192 (and its first trapezoid at
@@ -414,9 +420,9 @@ pcipoke `rage2_blend.py` (80 cases, 3,932,160 channel values, all explained;
 | dst read in fog | no                                                      | no                                             |
 
 Against the card's single terms 86Box's rounding gets 65% (SRCALPHA/ZERO) and 58% (ZERO/INVSRCALPHA) of
-channel values, and 34–36% of the driver's SRCALPHA/INVSRCALPHA. The measured product table
-([rage2dvd-blend-product.txt](rage2dvd-blend-product.txt), 64 KB as bytes) makes it exact; for 86Box
-that is a 256 x 256 lookup in `mach64_3d_blend()` and in the fog path. [?] Whether the Rage Pro (which
+channel values, and 34–36% of the driver's SRCALPHA/INVSRCALPHA. The card's product, ((x (F >> 4) >> 3) + (x (F & 15) >> 7)) >> 1 with
+F = f + 1 (rage2dvd-hardware.md, "Blending and fog"), makes it exact; for 86Box that goes in `mach64_3d_blend()` and in the fog
+path. [?] Whether the Rage Pro (which
 86Box shares this code with) has the same product is unmeasured.
 
 ## Z values (2026-12-16) [H] [86]
@@ -460,7 +466,7 @@ filtering and blending between levels").
 | FCN 1 weight of level L + 1      | eighths of the octave: 32k − 16 (k ≥ 1), 0            | linear fraction of rho in the octave, 8 bits |
 | FCN 3                            | level floor(log2 step), alpha (256 − W) & 0xFF        | the other level by √2, alpha the distance    |
 | CL8 palette                      | the DAC (screen) palette, by DAC ports or TEX_PALETTE | its own store, from TEX_PALETTE only         |
-| CL8 without DAC_CNTL bit 11      | entry DAC_MASK AND V for every texel (V 0xD7 / 0x0C)  | indexed as usual                             |
+| CL8 without DAC_CNTL bit 11      | entry DAC_MASK AND V for every texel (V varies)       | indexed as usual                             |
 | Addressing, wrap, TEX_k_OFF      | as 86Box                                              | —                                            |
 
 - The level rule moves the boundaries between levels down by about a fifth (from 1.414 to 1.125 of each
@@ -545,13 +551,14 @@ About 16,000 pixels per channel at 555, from `tags/int1040=2`.
 
 Flat and ramped spans on the card (pcipoke `rage2_dither.py`, run 20261216-100748; rule in
 [rage2dvd-hardware.md](rage2dvd-hardware.md), "Dithering"): the same M(v) as the ordered mode, with the
-rank replaced by a per-channel accumulator of M's low 4 bits that starts at 0 at each span's lead pixel
-and runs in the fill direction (q = (M + e) >> 4, e = (M + e) & 15). Deterministic; restarts every span,
-so DITHER_INIT does nothing; 14,880 of 14,880 channel values. That accounts for what the analysis below
+rank replaced by a per-channel accumulator of M's low 4 bits, in walking order (q = (M + e) >> 4,
+e = (M + e) & 15); 14,880 of 14,880 channel values. **Corrected 2026-12-21:** this said the accumulator
+restarts at every span. It doesn't: it runs on through spans, trapezoids and triangles, and undrawn pixels
+add to it too (the spans measured here couldn't tell, being multiples of 16 pixels wide). That accounts for what the analysis below
 saw: the −0.5 mean (truncation of M/16) and the ±1 moves (the carries), and why no position pattern
 or 1D model on v/8 fitted. 86Box's diffusion (error against the 8-bit expansion of q, carried along the
-row, reset only with DITHER_INIT, pixels in ascending X) differs on every count. [?] Not yet checked
-against the macrun triangles.
+row, reset only with DITHER_INIT, pixels in ascending X) differs on every count. The rule as corrected
+reproduces the macrun triangles exactly (rage2dvd-hardware.md, "Dithering").
 
 The analysis from the macrun surfaces, kept for the record:
 

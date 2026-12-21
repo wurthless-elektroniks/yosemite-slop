@@ -1,4 +1,4 @@
-# RAGE IIC PCI on real hardware (pcipoke, 2026-12-17 and 2026-12-18)
+# RAGE IIC PCI on real hardware (pcipoke, 2026-12-17 to 2026-12-21)
 
 A PC RAGE IIC PCI card in the pcipoke rig, measured where it differs from the RAGE II+DVD in
 [rage2dvd-hardware.md](rage2dvd-hardware.md). Everything that file says holds for this card unless this
@@ -49,7 +49,8 @@ from the II+DVD's power-on dump (run 20261210-131526):
 - **The PLL index doesn't wrap at 16.** On the II+DVD indexes 0x10–0x1F read back 0x00–0x0F; here they
   are registers of their own: at power-on 0x12 = 0x80, 0x14 = 0x10, 0x15 = 0xF6, 0x16 = 0xCC, 0x17 = 0x43,
   the rest 0. The iMac's IIC FCode writes PLL 0x15–0x17 (see
-  [imac-rom-rage-iic-init.md](imac-rom-rage-iic-init.md)). [?] What they control.
+  [imac-rom-rage-iic-init.md](imac-rom-rage-iic-init.md)). 0x15 to 0x17 are the second PLL, SCLK (see "Clocks" below);
+  [?] what 0x12 and 0x14 do.
 - The other block 0 registers and PLLs 0x00–0x0F are as on the II+DVD at power-on.
 
 ## The BIOS POST [E], confirmed on the card [H]
@@ -57,8 +58,23 @@ from the II+DVD's power-on dump (run 20261210-131526):
 Captured as for the II+DVD (run 20261217-140607, `bios_init.txt`) and replayed by pcipoke's `_boot.py`.
 
 - **Clocks.** The ROM's clock table has the II+DVD's layout: reference 1432 (14.32 MHz), reference
-  divider 31 (II+DVD 33), then 7500 and 8300 where the II+DVD has 6700 twice. The BIOS programs
-  PLL_REF_DIV 0x1F, MCLK_FB_DIV 0xB4 and a post divider of 2: MCLK about 83.1 MHz (II+DVD 66.8 MHz).
+  divider 31 (II+DVD 33), then 7500 and 8300 where the II+DVD has 6700 twice. The BIOS runs **engine and memory
+  from different clocks** (corrected 2026-12-21: 83.1 MHz used to stand here as the engine's):
+
+  | Clock        | RAGE IIC PCI                                                       | RAGE II+DVD                                        |
+  |--------------|--------------------------------------------------------------------|----------------------------------------------------|
+  | engine, MCLK | 74.8 MHz: SCLK, PLL_GEN_CNTL 0x64 (6:4 = 6), SCLK_FB_DIV 0xA2, / 2 | 66.8 MHz: PLL_GEN_CNTL 0x14, MCLK_FB_DIV 0x9A, / 2 |
+  | memory, XCLK | 83.1 MHz: MCLK_FB_DIV 0xB4, PLL_EXT_CNTL 2:0 = 1, / 2              | 66.8 MHz: the same PLL, / 2                        |
+
+  SCLK comes from a second PLL: SCLK_FB_DIV is PLL 0x15 and SPLL_CNTL2, with its post divider, PLL 0x17 (the BIOS
+  writes 0x10). ATI's RAGE LT PRO register guide (RRG-G03300) calls MCLK the GUI and 3D engine's clock and XCLK the
+  memory's, and has the same MCLK source 6; Linux's atyfb sets up unequal clocks this way too.
+
+  **Measured** (pcipoke `device-tests/rage2_clocks.py`, run 20261221-104133, both cards): the crystal is 14.32 MHz, and the
+  engine walks 74.81 million scissored pixels a second against the II+DVD's 66.80 million. That is 0.999 pixels an engine
+  clock on both cards, and 1.1199 times as fast where the engine clocks give 1.1198 and the memory clocks 1.2443. So the
+  engine does run from SCLK. The memory clock itself is still by the registers only.
+  Times for each drawing mode, both cards side by side: rage2dvd-hardware.md, "Time a pixel, by mode".
 - **Memory sizing is different.** The II+DVD's BIOS redoes the memory init (DLL, SGRAM mode set) for
   each try and varies EXT_MEM_CNTL bit 29. This BIOS sets the memory up once and then, for each MEM_CNTL
   size code (8, 6, 4, 2, 1 MB), tries MEM_ADDR_CONFIG 0x202, 0x101 and 0 (0x101 and 0 at 2 MB, 0 alone
@@ -89,17 +105,20 @@ Only the known effect is recorded: this is set-up, not drawing behaviour. pcipok
   does.
 - Bit 18 looks tied to the memory type: the two SGRAM boards run with it clear (the iMac's onboard IIC,
   SGRAM-256KX32 parts per the Columbus EVT schematic; the RAGE II+DVD, Hitachi SGRAMs), and this SDRAM
-  board needs it set. [?] Not tested beyond these three.
+  board needs it set. The II+DVD was measured the same way (run 20261221-091729): 0 of 16,384 dwords wrong
+  with its own HW_DEBUG 0x40 and with 0x0000000B. [?] Not tested beyond these three.
 
 ## Register facts [H]
 
 - **Idle GUI_STAT reads 0x00800000** (II+DVD 0x00300000). Read as bits 25:16, the field the Mac OS
-  driver takes its free FIFO count from, that is 0x080 against the II+DVD's 0x030. [?] Whether the FIFO
-  is deeper or the field means something else on this chip (run 20261217-163158).
+  driver takes its free FIFO count from, that is 0x080 against the II+DVD's 0x030 (run 20261217-163158). It
+  looks like a deeper FIFO, 128 entries against 48: while phase 383 draws, the field reads 123 here and 43
+  on the II+DVD, 5 below idle on both (runs 20261218-092942, 20261216-095909, and both cards again in
+  20261221-091729). [?] Not yet measured by filling it.
 - **DAC_CNTL after the bring-up reads 0x8701600A** (II+DVD 0x8701200A): bit 14 set. [?] What it is.
 - **DST_X and DST_Y after a 2D fill or a scaler draw** keep the start position (a fill at (3, 2) leaves
-  DST_X 3, DST_Y 2; Y 0 with 0x2008 rows leaves DST_Y 0). Not read on the II+DVD (its run read the packed
-  DST_Y_X, which reads 0). After a 3D trapezoid, as on the II+DVD: DST_X the lead edge, DST_Y the row
+  DST_X 3, DST_Y 2; Y 0 with 0x2008 rows leaves DST_Y 0). The II+DVD does the same (run 20261221-091729).
+  After a 3D trapezoid, as on the II+DVD: DST_X the lead edge, DST_Y the row
   after the last.
 
 ## Coordinate and scissor fields [H]: the same as the II+DVD
@@ -143,8 +162,9 @@ its own and the rest was rerun). Compared with the II+DVD's run 20261210-135737 
   cases differ: colour by ±1 in adjacent up/down pairs along spans, in one or two channels, and one or two
   Z pixels per case by unrelated values. Waiting for idle after every draw doesn't remove it, so it isn't
   the host's timing. The colour pattern is the diffusion dither's carry (see rage2dvd-hardware.md,
-  "Dithering") starting from a value other than 0 on some spans, different ones each run. The II+DVD's
-  two geom runs differ in the same way. Not to be modelled: an emulator should use the deterministic rule.
+  "Dithering") slipping: it jumps at some row, a different one each run, and stays off by that much from
+  there on. The II+DVD's two geom runs differ in the same way. Not to be modelled: an emulator should use the
+  deterministic rule, which gives 41 of 43 geom and snap cases exactly as some run on one of the cards drew them.
 
 - **Rerun 2026-12-18** (run 20261218-082339, the whole suite, HW_DEBUG kept): 34 cases differ, all in the
   groups above (6 palette, 16 geom, 4 snap, 8 texcomp); tags `int145` matches. geom `edge_cases` and
@@ -187,10 +207,9 @@ stream's HW_DEBUG write as a plain write (see "HW_DEBUG bit 18"); the suite now 
 
 (1) Apart from the idle GUI_STAT field (see "Register facts"). With SCALE_3D_FCN 0 the registers that
 ignore writes read whatever the last draw left, which differs between runs on either card.
-(2) Time to idle, timed by the agent in 10 ms steps: phase 383 730 ms (II+DVD 820), 4000 wrapped rows
-370 ms (410), 1000 wrapped rows 100 ms (110), 1000 scissored rows 50 ms (60). About 10% faster, where
-MCLK is 24% higher (83.1 against 66.8 MHz). [?] What sets the walk's speed. The two cases the engine
-reset cuts off (phase 383 at 200 ms and the whole stream) stop at different points, as timing would.
+(2) 12% faster, exactly the ratio of the engine clocks (74.8 against 66.8 MHz): one clock a walked pixel on both cards (see
+"Clocks" above). The memory clocks' ratio is 1.24. The two cases the engine reset cuts off (phase 383 at 200 ms and the whole
+stream) stop at different points, as timing would.
 (3) The alpha suite's "dstalpha" cases blend with source 6, destination 7. Each card's rule below
 explains all 512 ARGB8888 pixels of its own run, over destination alpha 0x00 and 0xAA alike; their alpha
 is 0 as everywhere.
@@ -235,7 +254,8 @@ is 0 as everywhere.
 ### CL8 without DAC_CNTL bit 11 [H]
 
 - **Every texel draws entry 0, whatever the DAC's pixel mask.** On the II+DVD the entry is DAC_MASK AND
-  V, with V 0xD7 (0x0C at span ends) (see rage2dvd-hardware.md, "Texturing"); here V is 0. pcipoke
+  V, with a V that changes between boots (0xD7, then 0x53; see rage2dvd-hardware.md, "Texturing"); here V was 0 in each
+  boot it was measured in, the last in run 20261221-091729 with a power-up mask of 0x82. pcipoke
   `rage2_cl8_fixed.py`, run 20261218-100206: the mask read 0x20 at power-up, and masks 0xFF, 0x5A, 0xA5
   and 0 all drew entry 0, as did every draw setting tried (Z, dither, blends, map size, ARGB1555,
   CLR_CMP_MASK). Also rage2_tex_dac's no-load, bit-8 and Windows-style cases, all five rage2_tex_cl8
@@ -247,12 +267,28 @@ is 0 as everywhere.
 - The power-up palette is nearly the same in two boots (entry 0 (5, 6, 2) in 6-bit units both times;
   entry 209 differs in one bit); the II+DVD's changes between boots.
 
+## Both cards in one boot [H] (2026-12-21)
+
+Run 20261221-091729: this card at 01:05.0 with the II+DVD at 01:04.0, every suite except the macrun replay
+(909 cases a card), compared by pcipoke `tools/compare_cards.py`. Nothing new differs: every difference is one
+described above or in rage2dvd-hardware.md. Each card also matches its own runs alone in the rig: the same
+pixels in every case that doesn't depend on power-up contents or on where a draw was cut off, and the same
+times to idle to the 10 ms step. So a second card on the bus doesn't disturb these measurements.
+
+The diffusion carry suite (`rage2_dither_carry.py`, run 20261221-094135) draws the same on both in all 76 cases,
+byte for byte (rage2dvd-hardware.md, "Dithering"). So does the lines suite (`rage2_lines.py`, run 20261221-100709): the same
+pixels in all 441 images and the same registers after every line, apart from GUI_STAT 25:16
+(rage2dvd-hardware.md, "Lines and points"). The lighting and 16 bpp blending suites (`rage2_light.py`, `rage2_blend16.py`, run
+20261221-111621) draw the same byte for byte in 122 of 128 cases; the other six use source factor codes 6 and 7 (below), and each card
+follows its own rule there exactly. The macrun lines (run 20261218-082339) are exact here too.
+
 ## Open
 
 - The card's own BIOS result (memory configuration, MCLK, HW_DEBUG) read back after a real POST, to
   confirm the bring-up's choice.
-- What upsets a span's dither carry and a Z pixel now and then (memory arbitration or refresh?).
-- What PLL registers 0x10–0x1F do, and what the GUI_STAT field reads mean.
+- What makes the dither carry slip, and upsets a Z pixel, now and then. Seen in slivers, but spans of 1 to 16 pixels by themselves
+  don't slip on either card (pcipoke `rage2_dither_carry.py`, run 20261221-094135).
+- What the PLL registers from 0x10 on do, other than SCLK's 0x15–0x17, and what the GUI_STAT field reads mean.
 - HW_DEBUG bit 18 on other SDRAM boards (it looks like a memory-type setting, see above).
 - DAC_CNTL bit 14 (set after the bring-up here, clear on the II+DVD).
 - Whether ATI3DCIF.DLL passes source code 6 or 7 through on a RAGE II (where the two chips differ).

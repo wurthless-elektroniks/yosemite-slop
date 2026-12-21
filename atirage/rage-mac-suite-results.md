@@ -424,7 +424,8 @@ Points and lines use the 2D Bresenham engine (DST_BRES_LNTH kick, DST_CNTL octan
 shade mode on every chip, Pro included; line width is ignored. DrawVGouraud/DrawVTexture modes 0–2 use Bresenham,
 modes 3–5 and TriMesh use triangles. DrawBitmap draws two textured triangles. RenderEnd does one back-to-front
 blit with DP_SRC = 0x300 (foreground from the blit source), then restores DP_SRC to 0x503 (RAGE II family) or 0x505 (Pro family
-and 3D RAGE).
+and 3D RAGE). What the RAGE II cards draw for these lines: [rage2dvd-hardware.md](rage2dvd-hardware.md), "Lines and
+points".
 
 ## 11. Chip-family differences at a glance
 
