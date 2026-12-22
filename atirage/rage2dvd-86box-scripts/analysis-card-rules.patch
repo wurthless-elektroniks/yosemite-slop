@@ -1,0 +1,609 @@
+analysis-card-rules.patch: the rules measured on the RAGE II+DVD and the PCI RAGE IIC, in 86Box's mach64 engine behind switches.
+Analysis only: written to find out which rule accounts for which difference, not as a change for 86Box (see ../rage2dvd-86box.md).
+Base: 86Box d676a6aacfc9693c6c6c0b644c76f81f1c8f0e43 (master, 2026-12-22)
+
+CARD=0 (or unset): 86Box as it is. CARD=0xffffffff: every rule. A cleared bit keeps 86Box's behaviour for that rule:
+  0x1 the diffusion carry runs on; 0x2 rounding of the texture filter and the blend between levels; 0x4 TEX_BLEND_FCN 1-3;
+  0x8 maps past their short side; 0x10 colour compare; 0x20 TEX_LIGHT_FCN and the alphas; 0x40 DP_MIX on 3D pixels;
+  0x80 order of the row and lead steps; 0x100 lines; 0x200 a scaled pixel's end (alpha 0, blend, fog); 0x400 the scaler's Z;
+  0x800 the scaler's rounding; 0x1000 its TEX_MAP_AEN alpha; 0x2000 its alpha mask; 0x4000 its accumulators; 0x8000 YUV;
+  0x10000 the step of a span against the increments; 0x20000 the step down along a span, for the mip level.
+SC13=1: the RAGE IIC gets the Rage II+'s coordinate and scissor fields. ARGB1555, RGB565 and ARGB8888 destinations only.
+
+diff --git a/src/video/card_rules.h b/src/video/card_rules.h
+new file mode 100644
+index 0000000..ab579b2
+--- /dev/null
++++ b/src/video/card_rules.h
+@@ -0,0 +1,457 @@
++/* Scratch: the cards' measured rules, each behind a switch (env CARD, a bit mask; 0 or unset = 86Box as it is).
++   A cleared switch keeps 86Box's own behaviour for that rule. From pcipoke's rage2_render.c and MAME's atirage_render.cpp. */
++enum { C_CARRY = 1, C_ROUND = 2, C_FCN = 4, C_SHORT = 8, C_KEY = 16, C_LIGHT = 32, C_MIX = 64, C_STEP = 128, C_LINE = 256,
++       S_OUT = 512, S_Z = 1024, S_ROUND = 2048, S_NEXT = 4096, S_NEAR = 8192, S_WALK = 16384, S_YUV = 32768, C_NOT = 0x10000, C_DOWN = 0x20000 };
++#define R(bit) (card_rules & (bit))
++
++static int cr_between(int p, int q, int f, int n)
++{
++    int shift = n == 8 ? 2 : 3;
++    return ((p * (n - f) >> shift) + (q * f >> shift) + 1) >> 1;
++}
++static int cr_top(int v) { return v > 255 ? 255 : v; }
++static int cr_product(int x, int f) { return mach64_3d_rage2_product(x, f); }
++
++/* colour compare: function, value, mask of the surface's bits */
++static int cr_key(mach64_t *m, int fn, uint32_t v, uint32_t bits)
++{
++    int equal = !((v ^ m->clr_cmp_clr) & m->clr_cmp_mask & bits);
++    if (!R(C_KEY))
++        return fn == 1 || (fn == 4 && !equal) || (fn == 5 && equal);
++    return fn == 1 || fn == 3 || ((fn | 2) == 6 && !equal) || ((fn | 2) == 7 && equal);
++}
++static int cr_shifts(int e)
++{
++    int b3 = e >> 3 & 1, b2 = e >> 2 & 1, b1 = e >> 1 & 1, b0 = e & 1, lines = 0;
++    if (!b3 || b2) lines |= 1 << (e & 7);
++    if (b3 && !b1 && !b0) lines |= 1 << 8;
++    if (b3 && b0) lines |= 1 << 9;
++    if (b3 && b1) lines |= 1 << 10;
++    return lines;
++}
++
++typedef struct cr_texel_t { int c[4]; int mask, key, weight, draw; } cr_texel_t;
++
++static void cr_fetch(mach64_3d_t *ctx, int level, int u, int v, cr_texel_t *o)
++{
++    mach64_t *m = ctx->mach64;
++    uint32_t  size = ctx->regs[TEX_SIZE_PITCH >> 2];
++    int       w = size & 15, mx = size >> 4 & 15, h = size >> 8 & 15, format = mach64_3d_src_format(m), n = mach64_3d_bytes_per_pixel(format);
++    uint32_t  base = ctx->regs[(TEX_0_OFF + 4 * (mx - level)) >> 2], index, raw;
++    if (R(C_SHORT)) {
++        int a = cr_shifts((w - level) & 15), d = cr_shifts((h - level) & 15);
++        u &= (a & -a) - 1;
++        v &= (d & -d) - 1;
++        index = u;
++        for (int k = 0; k <= 10; k++)
++            if (a >> k & 1) index |= (uint32_t) v << k;
++    } else {
++        int lw = w > level ? w - level : 0, lh = (h ? h : mx) > level ? (h ? h : mx) - level : 0;
++        index = ((v & ((1 << lh) - 1)) << lw) + (u & ((1 << lw) - 1));
++    }
++    raw = mach64_3d_vram_read(m, base + index * n, n);
++    rgba_t c = mach64_3d_unpack(ctx, format, raw, 1);
++    o->c[0] = c.r, o->c[1] = c.g, o->c[2] = c.b, o->c[3] = c.a;
++    o->mask = c.a & 1;
++    o->key  = 0;
++    if ((m->clr_cmp_cntl >> 24 & 3) == 2) {
++        int fn = m->clr_cmp_cntl & 7;
++        if (R(C_KEY))
++            o->key = fn == 2 || cr_key(m, fn, 0xff000000 | c.r << 16 | c.g << 8 | c.b, ~0u);
++        else
++            o->key = cr_key(m, fn, format == 2 ? raw : mach64_3d_texel_key_value(format, raw, c.r << 16 | c.g << 8 | c.b), ~0u);
++    }
++}
++
++static void cr_nearest(mach64_3d_t *ctx, int level, int64_t s, int64_t t, cr_texel_t *o)
++{
++    int shift = 26 - ((ctx->regs[TEX_SIZE_PITCH >> 2] >> 4 & 15) - level);
++    cr_fetch(ctx, level, (s & 0x3ffffff) >> shift, (t & 0x3ffffff) >> shift, o);
++}
++
++static void cr_bilinear(mach64_3d_t *ctx, int level, int64_t si, int64_t ti, cr_texel_t *o)
++{
++    int shift = 26 - ((ctx->regs[TEX_SIZE_PITCH >> 2] >> 4 & 15) - level);
++    int s = (si & 0x3ffffff) - (1 << (shift - 1)), t = (ti & 0x3ffffff) - (1 << (shift - 1));
++    int u = s >> shift, v = t >> shift, fu = s >> (shift - 3) & 7, fv = t >> (shift - 3) & 7;
++    cr_texel_t a, b, c, d, near;
++    cr_nearest(ctx, level, si, ti, &near);
++    cr_fetch(ctx, level, u, v, &a), cr_fetch(ctx, level, u + 1, v, &b), cr_fetch(ctx, level, u, v + 1, &c), cr_fetch(ctx, level, u + 1, v + 1, &d);
++    for (int k = 0; k < 3; k++) {
++        if (R(C_ROUND))
++            o->c[k] = cr_between(cr_between(a.c[k], c.c[k], fv, 8), cr_between(b.c[k], d.c[k], fv, 8), fu, 8);
++        else
++            o->c[k] = mach64_3d_lerp_texel(mach64_3d_lerp_texel(a.c[k], b.c[k], fu << 5), mach64_3d_lerp_texel(c.c[k], d.c[k], fu << 5), fv << 5) & 255;
++    }
++    if (R(C_LIGHT))
++        o->c[3] = near.c[3];
++    else
++        o->c[3] = mach64_3d_lerp_texel(mach64_3d_lerp_texel(a.c[3], b.c[3], fu << 5), mach64_3d_lerp_texel(c.c[3], d.c[3], fu << 5), fv << 5) & 255;
++    o->mask = near.mask;
++    if (!(ctx->regs[SCALE_3D_CNTL >> 2] & NEAREST_TEX_VIS))
++        o->key = a.key | b.key | c.key | d.key;
++    else
++        o->key = R(C_KEY) ? near.key : (fv >= 4 ? (fu >= 4 ? d.key : c.key) : (fu >= 4 ? b.key : a.key));
++}
++
++static void cr_sample(mach64_3d_t *ctx, const mach64_3d_texture_t *maps, int64_t s, int64_t t, int64_t step, cr_texel_t *o)
++{
++    uint32_t cntl = ctx->regs[SCALE_3D_CNTL >> 2];
++    int      mx = ctx->regs[TEX_SIZE_PITCH >> 2] >> 4 & 15, fn = cntl >> TEX_BLEND_FCN & 3, linear = !!(cntl & BILINEAR_TEX_EN);
++    int      levels = (cntl & MIP_MAP_DISABLE) ? 0 : (R(C_FCN) ? mx : maps[0].max_lod), level = 0;
++    int64_t  one = 1 << (26 - mx);
++    o->weight = -1, o->draw = 1;
++    if (step < one) {
++        int blur = linear || (fn >= 2 && (R(C_FCN) || fn == 3));
++        (blur ? cr_bilinear : cr_nearest)(ctx, 0, s, t, o);
++        if (R(C_FCN)) {
++            o->weight = fn == 3 ? 0 : -1;
++            o->draw   = !(fn >= 2 && !linear);
++        } else
++            o->draw = !(fn == 3 && !linear);
++        return;
++    }
++    if (fn == 0 || fn == 2 || (!R(C_FCN) && (cntl & MIP_MAP_DISABLE))) {
++        while (level < levels && 8 * step >= 9 * one << level) level++;
++        (fn >= 2 ? cr_bilinear : cr_nearest)(ctx, level, s, t, o);
++        return;
++    }
++    while (level < levels && step >= 2 * one << level) level++;
++    int eighth = (level < levels || !R(C_FCN)) ? (int) (8 * (step - (one << level)) / (one << level)) : 0;
++    if (eighth > 7) eighth = 7;
++    int weight = eighth ? 2 * eighth - 1 : 0;
++    if (fn == 1) {
++        cr_nearest(ctx, level, s, t, o);
++        if (weight && level < levels) {
++            cr_texel_t next;
++            cr_nearest(ctx, level + 1, s, t, &next);
++            for (int k = 0; k < 3; k++)
++                o->c[k] = R(C_ROUND) ? cr_between(o->c[k], next.c[k], weight, 16) : (int) (mach64_3d_lerp_texel(o->c[k], next.c[k], weight * 16) & 255);
++            if (R(C_FCN))
++                o->c[3] = next.c[3], o->mask = next.mask;
++            else {
++                o->c[3] = mach64_3d_lerp_texel(o->c[3], next.c[3], weight * 16) & 255;
++            }
++        }
++        return;
++    }
++    cr_bilinear(ctx, level, s, t, o);
++    if (R(C_FCN))
++        o->weight = (256 - 16 * weight) & 255;
++    else
++        o->c[3] = (256 - 16 * weight) & 255;
++}
++
++static int cr_quantize(uint32_t cntl, int *carry, int v, int k, int bits, int x, int y)
++{
++    int six = bits == 6, scaled = six ? 4 * v - (v >> 4) + (v >> 6) : 2 * v - (v >> 4) + (v >> 7);
++    if (!six && k == 1) scaled -= (v >> 3) & ~(v >> 6) & 1;
++    if (!(cntl & DITHER_EN)) {
++        carry[k] = (carry[k] + (six ? 4 * v + (v >> 6) : 2 * v + (v >> 7))) & 15;
++        return v >> (8 - bits);
++    }
++    int rank = mach64_3d_dither_rank[y & 7][x & 3];
++    int sum = scaled + (cntl & SCALE_DITHER ? rank : carry[k]), level = sum >> 4;
++    carry[k] = cntl & SCALE_DITHER ? rank : sum & 15;
++    return level >> bits ? (1 << bits) - 1 : level;
++}
++
++/* the end of every pixel, 3D and scaled; returns nothing, writes colour and Z */
++static void cr_output(mach64_3d_t *ctx, int x, int y, int *c, int alpha, int z, int drawn, int scaler)
++{
++    mach64_t *m = ctx->mach64;
++    uint32_t  cntl = ctx->regs[SCALE_3D_CNTL >> 2], zc = ctx->regs[Z_CNTL >> 2];
++    int       code = mach64_3d_dst_format(m), n = mach64_3d_bytes_per_pixel(code), green = code == 4 ? 6 : 5;
++    int       blend = cntl >> ALPHA_FOG_SHIFT & 3, fcn = m->clr_cmp_cntl & 7, source = m->clr_cmp_cntl >> 24 & 3;
++    uint32_t  at = ((m->dst_off_pitch & 0xfffff) << 3) + (y * (int) ((m->dst_off_pitch >> 22 & 0x3ff) << 3) + x) * n;
++    uint32_t  bits = n == 4 ? ~0u : 0xffff, old = mach64_3d_vram_read(m, at, n), out;
++    int       own = !scaler || R(S_OUT);
++
++    if (blend == ALPHA_FOG_BLEND || (blend == ALPHA_FOG_FOG && own)) {
++        rgba_t src = { c[0], c[1], c[2], alpha }, dst = mach64_3d_unpack(ctx, code, old, 0);
++        if (blend == ALPHA_FOG_FOG)
++            dst.r = m->dp_frgd_clr >> 16 & 255, dst.g = m->dp_frgd_clr >> 8 & 255, dst.b = m->dp_frgd_clr & 255;
++        else if (own && code == 4)
++            dst.r = (old >> 11 & 31) << 3 | (old >> 13 & 7), dst.g = (old >> 5 & 63) << 2 | (old >> 9 & 3), dst.b = (old & 31) << 3 | (old >> 2 & 7);
++        else if (own && code == 3)
++            dst.r = (old >> 10 & 31) << 3 | (old >> 12 & 7), dst.g = (old >> 5 & 31) << 3 | (old >> 7 & 7), dst.b = (old & 31) << 3 | (old >> 2 & 7);
++        src  = own ? mach64_3d_rage2_blend(cntl, src, dst) : mach64_3d_blend(cntl, src, dst);
++        c[0] = src.r, c[1] = src.g, c[2] = src.b, alpha = src.a;
++    }
++    if (!R(C_CARRY) && !drawn)
++        return;
++    if (code == 6)
++        out = c[0] << 16 | c[1] << 8 | c[2] | (own ? 0 : (uint32_t) alpha << 24);
++    else {
++        int *carry = ctx->dither.err;
++        int  r = cr_quantize(cntl, carry, c[0], 0, 5, x, y), g = cr_quantize(cntl, carry, c[1], 1, green, x, y), b = cr_quantize(cntl, carry, c[2], 2, 5, x, y);
++        out = r << (5 + green) | g << 5 | b | (own || code != 3 || alpha < 128 ? 0 : 0x8000);
++    }
++    if (source == 0 && cr_key(m, fcn, old, bits)) drawn = 0;
++    if (source == 1 && (scaler || R(C_KEY)) && cr_key(m, fcn, out, bits)) drawn = 0;
++    if (!drawn)
++        return;
++    if (scaler || R(C_MIX))
++        out = mach64_scaler_mix(out, old, m->dp_mix >> 16 & 31);
++    mach64_3d_vram_write(m, at, ((old & ~m->write_mask) | (out & m->write_mask)) & bits, n);
++    if ((zc & Z_MASK) && ((zc & Z_EN) || R(S_Z))) {
++        uint32_t zo = ctx->regs[Z_OFF_PITCH >> 2];
++        if (!scaler || R(S_Z))
++            mach64_3d_vram_write(m, ((zo & 0xfffff) << 3) + (y * (int) ((zo >> 22 & 0x3ff) << 3) + x) * 2, z, 2);
++    }
++}
++
++static int cr_visible(mach64_3d_t *ctx, const mach64_3d_dst_t *dst, int x, int y, int z, int test_z)
++{
++    uint32_t zc = ctx->regs[Z_CNTL >> 2], zo = ctx->regs[Z_OFF_PITCH >> 2];
++    if (x < dst->left || x > dst->right || y < dst->top || y > dst->bottom)
++        return 0;
++    if ((zc & Z_EN) && test_z)
++        return mach64_3d_z_test(z, mach64_3d_vram_read16(ctx->mach64, ((zo & 0xfffff) << 3) + (y * (int) ((zo >> 22 & 0x3ff) << 3) + x) * 2), zc >> Z_TEST_SHIFT & 7);
++    return 1;
++}
++
++static void cr_pixel(mach64_3d_t *ctx, const mach64_3d_dst_t *dst, const mach64_3d_pixel_t *px, int x, int y, rgba_t sh, int64_t zi, int64_t s, int64_t t, int64_t step)
++{
++    uint32_t cntl = px->cntl;
++    int      z = mach64_3d_s16_12_depth_sat(zi, 1), drawn = cr_visible(ctx, dst, x, y, z, 1), alpha = sh.a;
++    int      shade[3] = { sh.r, sh.g, sh.b }, c[3] = { sh.r, sh.g, sh.b };
++    if (px->textured) {
++        cr_texel_t tx;
++        int map = !!(cntl & TEX_MAP_AEN), masking = !!(cntl & TEX_AMASK_AEN), light = cntl >> TEX_LIGHT_FCN & 3;
++        cr_sample(ctx, px->texture, s, t, step, &tx);
++        if (!tx.draw || tx.key) drawn = 0;
++        if (R(C_LIGHT)) {
++            if (map && masking && !(cntl & TEX_AMASK_MODE) && !tx.mask) drawn = 0;
++            int ta = tx.c[3], a = tx.weight >= 0 ? tx.weight : map && !masking ? ta : alpha, decal = tx.weight >= 0 ? a : alpha;
++            for (int k = 0; k < 3; k++)
++                c[k] = light == 0 ? tx.c[k] : light == 1 ? cr_product(tx.c[k], shade[k]) : light == 3 ? cr_product(tx.c[k], a)
++                     : map ? cr_top(cr_product(tx.c[k], ta) + cr_product(shade[k], 255 - ta)) : cr_product(tx.c[k], decal);
++            if (light != 2 || tx.weight >= 0) alpha = a;
++        } else {
++            rgba_t texel = { tx.c[0], tx.c[1], tx.c[2], tx.weight >= 0 ? tx.weight : tx.c[3] };
++            if (map && masking) texel.a = (texel.a & ~1) | tx.mask;
++            if (!mach64_3d_texture_alpha(cntl, &texel, sh.a)) drawn = 0;
++            texel = mach64_3d_texture_light(cntl, texel, sh);
++            c[0] = mach64_3d_clamp8(texel.r), c[1] = mach64_3d_clamp8(texel.g), c[2] = mach64_3d_clamp8(texel.b), alpha = mach64_3d_clamp8(texel.a);
++        }
++    }
++    cr_output(ctx, x, y, c, alpha, z, drawn, 0);
++}
++
++static int64_t cr_max4(int64_t a, int64_t b, int64_t c, int64_t d)
++{
++    a = mach64_3d_abs64(a), b = mach64_3d_abs64(b), c = mach64_3d_abs64(c), d = mach64_3d_abs64(d);
++    a = a > b ? a : b, c = c > d ? c : d;
++    return a > c ? a : c;
++}
++static rgba_t cr_shade(int64_t r, int64_t g, int64_t b, int64_t a)
++{
++    rgba_t s = { mach64_3d_s8_12_color_sat(r, 1), mach64_3d_s8_12_color_sat(g, 1), mach64_3d_s8_12_color_sat(b, 1), mach64_3d_s8_12_color_sat(a, 1) };
++    return s;
++}
++
++static void cr_row(mach64_3d_t *ctx, const mach64_3d_rows_job_t *job, const mach64_3d_row_t *row)
++{
++    const mach64_3d_interp_t *p = &job->p;
++    int dir = job->fill_dir, along = dir * job->lead_dir, x = dir > 0 ? row->first : row->end - 1, n = (x - row->lead) * job->lead_dir;
++    int64_t r = row->r + p->rx * n, g = row->g + p->gx * n, b = row->b + p->bx * n, a = row->a + p->ax * n, z = row->z + p->zx * n;
++    int64_t s = row->s, sx = row->sxi, sd = row->syi, t = row->t, tx = row->txi, td = row->tyi;
++    int     steps = n * along;          /* pixels skipped from the lead in the fill direction */
++    uint32_t cntl = job->px.cntl;
++
++    if (!R(C_CARRY) || (cntl & (DITHER_EN | DITHER_INIT)) == (DITHER_EN | DITHER_INIT))
++        ctx->dither.err[0] = ctx->dither.err[1] = ctx->dither.err[2] = 0;
++    if (along < 0 && R(C_NOT))
++        sx = p->sx2 + ~sx, tx = p->tx2 + ~tx;
++    int64_t sxy = R(C_DOWN) ? along * (p->sxy2 & ~(int64_t) 127) : 0, txy = R(C_DOWN) ? along * (p->txy2 & ~(int64_t) 127) : 0;
++    if (along < 0) sd += sxy, td += txy;
++    for (int i = -steps; i < row->end - row->first; i++) {
++        if (i >= 0) {
++            cr_pixel(ctx, &job->dst, &job->px, x, row->y, cr_shade(r, g, b, a), z, s, t, cr_max4(sx, tx, sd, td));
++            x += dir;
++            r += p->rx * along, g += p->gx * along, b += p->bx * along, a += p->ax * along, z += p->zx * along;
++        }
++        if (!job->px.textured) { if (i < 0) i = -1; continue; }
++        sd += sxy, td += txy;
++        if (R(C_NOT) || along > 0) {
++            s += sx & p->st_mask, sx += p->sx2, t += tx & p->st_mask, tx += p->tx2;
++        } else {
++            mach64_3d_st_walk(&s, &sx, p->sx2, p->st_mask, -1);
++            mach64_3d_st_walk(&t, &tx, p->tx2, p->st_mask, -1);
++        }
++    }
++}
++
++static void cr_line(mach64_3d_t *ctx, uint32_t cmd)
++{
++    mach64_t *m = ctx->mach64;
++    int       len = cmd & 0x7fff, x = mach64_3d_sign_extend(m->dst_y_x >> 16, 13), y = mach64_3d_sign_extend(m->dst_y_x, 15);
++    int       right = m->dst_cntl & DST_X_DIR ? 1 : -1, down = m->dst_cntl & DST_Y_DIR ? 1 : -1, steep = !!(m->dst_cntl & DST_Y_MAJOR);
++    int       at_zero = R(C_LINE) ? !(m->dst_cntl & DST_BRES_SIGN) : !mach64_3d_line_zero_negative(m, steep), last = !!(m->dst_cntl & DST_LAST_PEL);
++    int       inc = mach64_3d_sign_extend(m->dst_bres_inc, 18), dec = mach64_3d_sign_extend(m->dst_bres_dec, 18);
++    int       err = mach64_3d_sign_extend(m->dst_bres_err + inc, 18);
++    mach64_3d_dst_t dst;
++    mach64_3d_pixel_t px;
++    mach64_3d_interp_t p;
++    if ((cmd & LINE_DIS) || !len || !mach64_3d_dst_init(m, &dst))
++        return;
++    mach64_3d_pixel_init(ctx, &dst, 8, &px);
++    mach64_3d_interp_load(ctx, &p);
++    if (!R(C_CARRY)) ctx->dither.err[0] = ctx->dither.err[1] = ctx->dither.err[2] = 0;
++    for (int i = 0; i < len; i++) {
++        if (R(C_CARRY) && (px.cntl & (DITHER_EN | DITHER_INIT)) == (DITHER_EN | DITHER_INIT))
++            ctx->dither.err[0] = ctx->dither.err[1] = ctx->dither.err[2] = 0;
++        if (i < len - 1 || last)
++            cr_pixel(ctx, &dst, &px, x, y, cr_shade(p.r, p.g, p.b, p.a), p.z, p.s, p.t, cr_max4(p.sxi, p.txi, p.syi, p.tyi));
++        if (i == len - 1) break;
++        int minor = err > 0 || (err == 0 && at_zero);
++        err = mach64_3d_sign_extend(err + (minor ? dec : inc), 18);
++        if (minor)
++            err = mach64_3d_sign_extend(err + (R(C_LINE) && (err > 0 || (err == 0 && at_zero)) ? dec : inc), 18);
++        if (minor || !steep) x = mach64_3d_sign_extend(x + right, 13), mach64_3d_interp_step_x(&p);
++        if (minor || steep) y = mach64_3d_sign_extend(y + down, 15), mach64_3d_interp_step_y(&p);
++    }
++    m->dst_y_x = ((x & 0x1fff) << 16) | (y & 0x7fff);
++}
++
++/* ---------------------------------------------------------------- the front-end scaler */
++
++typedef struct { int32_t at, rest, plain; } cr_walk_t;
++static void cr_walk_take(cr_walk_t *w)
++{
++    if (w->rest >= 0) { w->at += w->rest >> 16; if (w->at > 0x1fff) w->at = 0x1fff; w->rest &= 0xffff; }
++}
++static void cr_walk_start(cr_walk_t *w, uint32_t raw) { w->at = 0, w->rest = w->plain = mach64_3d_sign_extend(raw & ~15u, 21); cr_walk_take(w); }
++static void cr_walk_step(cr_walk_t *w, uint32_t raw)
++{
++    w->plain += raw & 0x00fffff0;
++    w->rest = mach64_3d_sign_extend(w->rest + mach64_3d_sign_extend(raw & ~15u, 21), 21);
++    cr_walk_take(w);
++}
++static int cr_walk_at(const cr_walk_t *w) { return R(S_WALK) ? (w->at << 16) | (w->rest > 0 ? w->rest : 0) : w->plain; }
++
++static int cr_clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
++
++typedef struct { int pair, next, pending, rest; } cr_chroma_t;
++static void cr_chroma_shift(cr_chroma_t *c, int luma)
++{
++    int whole = (c->rest > 0 ? c->rest : 0) >> 16;
++    if (whole) c->rest &= 0xffff;
++    if (whole || c->pending) {
++        int own = luma >> 17;
++        c->pair = whole > 2 ? own - 1 : whole == 2 ? own : c->next;
++        c->next = own + 1;
++    }
++    if (c->pending) c->pending--;
++}
++
++static int cr_lerp16(int p, int q, int f) { return R(S_ROUND) ? cr_between(p, q, f, 16) : (p * (16 - f) + q * f + 8) >> 4; }
++
++static void cr_scale(mach64_3d_t *ctx)
++{
++    mach64_t       *m = ctx->mach64;
++    const uint32_t *regs = ctx->regs;
++    uint32_t        cntl = regs[SCALE_3D_CNTL >> 2], base = regs[SCALE_Y_OFF >> 2] & ~7u;
++    int             sw = regs[SCALE_WIDTH >> 2] & 0x1fff, sh = regs[SCALE_HEIGHT >> 2] & 0x1fff, pitch = regs[SCALE_Y_PITCH >> 2] & 0x1fff;
++    int             width = m->dst_height_width >> 16 & 0x1fff, height = m->dst_height_width & 0x7fff;
++    int             x0 = mach64_3d_sign_extend(m->dst_y_x >> 16, 13), y = mach64_3d_sign_extend(m->dst_y_x, 15);
++    int             xd = m->dst_cntl & DST_X_DIR ? 1 : -1, yd = m->dst_cntl & DST_Y_DIR ? 1 : -1;
++    int             format = mach64_3d_src_format(m), yuv = mach64_scaler_yuv422(format), n = yuv ? 2 : mach64_3d_bytes_per_pixel(format);
++    int             filter = !(cntl & SCALE_PIX_REP), map = !!(cntl & TEX_MAP_AEN), masking = !!(cntl & TEX_AMASK_AEN), vis = !!(cntl & NEAREST_TEX_VIS);
++    int             keying = (m->clr_cmp_cntl >> 24 & 3) == 2, fcn = m->clr_cmp_cntl & 7;
++    mach64_3d_interp_t p;
++    mach64_3d_dst_t dst;
++    cr_walk_t       row;
++
++    if (R(S_WALK) && !sh) sh = 1;
++    if (!sw || !sh || !width || !height || !mach64_3d_dst_init(m, &dst)) return;
++    mach64_3d_interp_load(ctx, &p);
++    cr_walk_start(&row, regs[SCALE_VACC >> 2]);
++    int32_t a0 = p.a, z0 = p.z;
++    for (int j = 0; j < height; j++) {
++        cr_walk_t col;
++        cr_chroma_t ch;
++        int32_t a = a0, z = z0;
++        cr_walk_start(&col, regs[SCALE_HACC >> 2]);
++        ch.pair = 0, ch.next = 1, ch.rest = mach64_3d_sign_extend(regs[BLUE_START >> 2] & ~15u, 21), ch.pending = (ch.rest >> 16) > 0 ? ch.rest >> 16 : 0;
++        if (ch.rest >= 0) ch.rest &= 0xffff;
++        cr_chroma_shift(&ch, cr_walk_at(&col));
++        if (!R(C_CARRY) || (cntl & (DITHER_EN | DITHER_INIT)) == (DITHER_EN | DITHER_INIT))
++            ctx->dither.err[0] = ctx->dither.err[1] = ctx->dither.err[2] = 0;
++        for (int i = 0; i < width; i++) {
++            int x = mach64_3d_sign_extend(x0 + i * xd, 13), across = cr_walk_at(&col), down = cr_walk_at(&row);
++            int alpha = mach64_3d_s8_12_color_sat(a, 1), depth = mach64_3d_s16_12_depth_sat(z, 1), c[3] = { 0, 0, 0 }, drawn;
++            drawn = cr_visible(ctx, &dst, x, y, depth, R(S_Z));
++            if (yuv && R(S_YUV)) {
++                if (format == 12) down = 0;
++                int u = across >> 16, v = down >> 16, fu = across >> 12 & 15, fv = down >> 12 & 15;
++#define PAIR(q, r, b) mach64_3d_vram_read8(m, base + cr_clamp((r), 0, sh - 1) * pitch * 2 + cr_clamp((q), 0, (sw - 1) >> 1) * 4 + (b))
++#define LUMA(q, r)    PAIR(cr_clamp((q), 0, sw - 1) >> 1, r, 1 + (cr_clamp((q), 0, sw - 1) & 1) * 2)
++                int cf = (ch.rest > 0 ? ch.rest : 0) >> 12 & 15, Y = LUMA(u, v), UV[2];
++                if (filter) Y = cr_between(cr_between(Y, LUMA(u, v + 1), fv, 16), cr_between(LUMA(u + 1, v), LUMA(u + 1, v + 1), fv, 16), fu, 16);
++                for (int k = 0; k < 2; k++) {
++                    UV[k] = PAIR(ch.pair, v, 2 * k);
++                    if (filter) UV[k] = cr_between(cr_between(UV[k], PAIR(ch.pair, v + 1, 2 * k), fv, 16), cr_between(PAIR(ch.next, v, 2 * k), PAIR(ch.next, v + 1, 2 * k), fv, 16), cf, 16);
++                }
++                int flip = cntl & APPLE_YUV_MODE ? 0x80 : 0, L = 9 * (cr_clamp(Y, 16, 235) - 16) >> 3;
++                int cb = cr_clamp(UV[0] ^ flip, 16, 240) - 128, cr = cr_clamp(UV[1] ^ flip, 16, 240) - 128;
++                c[0] = cr_clamp(L + (25 * cr >> 3), 0, 255), c[1] = cr_clamp(L - (25 * cb >> 6) - (13 * cr >> 4), 0, 255), c[2] = cr_clamp(L + 2 * cb, 0, 255);
++                int rb = filter && fv, nu = filter ? (across >> 15 & cf >> 3 & 1) : 0, nv = filter ? down >> 15 & 1 : 0;
++#define YKEY(ii, jj) cr_key(m, fcn, 0xff000000 | PAIR((ii) ? ch.next : ch.pair, v + (jj), 0) << 16 | LUMA(u + (ii), v + (jj)) << 8 | PAIR((ii) ? ch.next : ch.pair, v + (jj), 2), ~0u)
++#define OPAQUE(ii, jj) (PAIR(cr_clamp(u + (ii), -8192, sw - 1) >> 1, v + (jj), 3) >> (((jj) && (cr_clamp(u + (ii), -8192, sw - 1) & 1)) ? 4 : 0) & 1)
++                if (keying) {
++                    if (!filter || vis) { if (YKEY(nu, nv)) drawn = 0; }
++                    else if (YKEY(0, 0) || YKEY(1, 0) || YKEY(0, rb) || YKEY(1, rb)) drawn = 0;
++                }
++                if (map && masking) { if (!(cntl & TEX_AMASK_MODE) && !OPAQUE(nu, nv)) drawn = 0; }
++                else if (map) alpha = OPAQUE(1, rb) ? 255 : 0;
++            } else if (yuv) {
++                int un = (sw + 1) >> 1, acc = mach64_3d_sign_extend(regs[SCALE_UV_HACC >> 2], 21) + i * (int) (regs[SCALE_XUV_INC >> 2] & 0xfffff0);
++                int ux = cr_clamp(acc >> 16, 0, un - 1), sx = cr_clamp(across >> 16, 0, sw - 1), sy = cr_clamp(down >> 16, 0, sh - 1);
++                rgba_t q = mach64_scaler_sample_yuyv(ctx, format, 0, base, pitch, sx, cr_clamp(sx + 1, 0, sw - 1), ux, cr_clamp(ux + 1, 0, un - 1), sy, cr_clamp(sy + 1, 0, sh - 1),
++                                                     across >> 12 & 15, acc >> 12 & 15, down >> 12 & 15, !filter);
++                if (mach64_scaler_source_inhibits(ctx, format, base, pitch, sx, cr_clamp(sx + 1, 0, sw - 1), sy, cr_clamp(sy + 1, 0, sh - 1), across >> 12 & 15, down >> 12 & 15, !filter)) drawn = 0;
++                c[0] = q.r, c[1] = q.g, c[2] = q.b, alpha = 255;
++            } else {
++                cr_texel_t q[4];
++                int u = across >> 16, v = down >> 16, fu = across >> 12 & 15, fv = down >> 12 & 15;
++                for (int k = 0; k < 4; k++) {
++                    /* 86Box clamps before it takes the neighbour: below 0 that's the source's second pixel */
++                    int uu = R(S_WALK) ? cr_clamp(u + (k & 1), 0, sw - 1) : cr_clamp(cr_clamp(u, 0, sw - 1) + (k & 1), 0, sw - 1);
++                    int vv = R(S_WALK) ? cr_clamp(v + (k >> 1), 0, sh - 1) : cr_clamp(cr_clamp(v, 0, sh - 1) + (k >> 1), 0, sh - 1);
++                    uint32_t raw = mach64_3d_vram_read(m, base + (vv * pitch + uu) * n, n);
++                    rgba_t e = mach64_3d_unpack(ctx, format, raw, 1);
++                    q[k].c[0] = e.r, q[k].c[1] = e.g, q[k].c[2] = e.b, q[k].c[3] = e.a, q[k].mask = e.a & 1, q[k].key = 0;
++                    if (keying) q[k].key = R(C_KEY) ? fcn == 2 || cr_key(m, fcn, 0xff000000 | e.r << 16 | e.g << 8 | e.b, ~0u)
++                                                    : cr_key(m, fcn, format == 2 ? raw : (uint32_t) (e.r << 16 | e.g << 8 | e.b), ~0u);
++                }
++                int closest = filter ? (fv >= 8) * 2 + (fu >= 8) : 0;
++                for (int k = 0; k < 3; k++)
++                    c[k] = filter ? cr_lerp16(cr_lerp16(q[0].c[k], q[2].c[k], fv), cr_lerp16(q[1].c[k], q[3].c[k], fv), fu) : q[0].c[k];
++                if (keying && (!filter ? q[0].key : vis ? q[closest].key : q[0].key | q[1].key | ((fv || !R(C_KEY)) ? q[2].key | q[3].key : 0))) drawn = 0;
++                if (map && masking) {
++                    int mask = R(S_NEAR) ? q[closest].mask : q[0].mask;
++                    if (!(cntl & TEX_AMASK_MODE) && !mask) drawn = 0;
++                } else if (map) {
++                    if (R(S_NEXT)) alpha = q[filter && fv ? 3 : 1].c[3];
++                    else alpha = filter ? cr_lerp16(cr_lerp16(q[0].c[3], q[2].c[3], fv), cr_lerp16(q[1].c[3], q[3].c[3], fv), fu) : q[0].c[3];
++                }
++            }
++            cr_output(ctx, x, y, c, alpha, depth, drawn, 1);
++            cr_walk_step(&col, regs[SCALE_X_INC >> 2]);
++            ch.rest = mach64_3d_sign_extend(ch.rest + mach64_3d_sign_extend(regs[BLUE_X_INC >> 2] & ~15u, 21), 21);
++            cr_chroma_shift(&ch, cr_walk_at(&col));
++            a += p.ax, z += p.zx;
++        }
++        a0 += p.ay, z0 += p.zy;
++        y = mach64_3d_sign_extend(y + yd, 15);
++        if (j == height - 2 && R(S_WALK)) {
++            int left = row.rest + mach64_3d_sign_extend(regs[SCALE_Y_INC >> 2] & ~15u, 21);
++            ctx->regs[SCALE_VACC >> 2] = (((left >> 16) > 1 ? 1 : left >> 16) << 16 | (left & 0xffff)) & 0x1fffff0;
++        }
++        cr_walk_step(&row, regs[SCALE_Y_INC >> 2]);
++    }
++    if (!R(S_WALK))
++        ctx->regs[SCALE_VACC >> 2] = (uint32_t) row.plain & 0x001ffff0;
++}
+diff --git a/src/video/vid_ati_mach64.h b/src/video/vid_ati_mach64.h
+index ae9f364..56212ea 100644
+--- a/src/video/vid_ati_mach64.h
++++ b/src/video/vid_ati_mach64.h
+@@ -696,7 +696,8 @@ mach64_rage2_family(const mach64_t *mach64)
+ static inline int
+ mach64_rage2plus(const mach64_t *mach64)
+ {
+-    return mach64_rage2_family(mach64) && !mach64->rage2c;
++    extern int card_sc13;
++    return mach64_rage2_family(mach64) && (card_sc13 || !mach64->rage2c);
+ }
+ 
+ /* On a real II+DVD DST_WIDTH and DST_HEIGHT read back what was last written
+diff --git a/src/video/vid_ati_mach64_3d.c b/src/video/vid_ati_mach64_3d.c
+index 73a0aec..8d86054 100644
+--- a/src/video/vid_ati_mach64_3d.c
++++ b/src/video/vid_ati_mach64_3d.c
+@@ -147,6 +147,18 @@
+    through), so 14 stay with the IIC and the Rage Pro family. */
+ #define SC_X_BITS 14
+ 
++/* Analysis: CARD=mask switches the cards' rules on (card_rules.h), SC13=1 gives the IIC the II+'s fields. */
++unsigned card_rules;
++int      card_sc13;
++__attribute__((constructor)) static void
++card_env(void)
++{
++    if (getenv("CARD"))
++        card_rules = strtoul(getenv("CARD"), NULL, 0);
++    if (getenv("SC13"))
++        card_sc13 = atoi(getenv("SC13"));
++}
++
+ static inline int
+ mach64_3d_sc_x_bits(const mach64_t *mach64)
+ {
+@@ -2736,6 +2748,15 @@ struct mach64_3d_rows_job_t {
+     int                nrows;
+ };
+ 
++static int  mach64_3d_line_zero_negative(const mach64_t *mach64, int y_major);
++static uint32_t mach64_scaler_mix(uint32_t src, uint32_t dst, unsigned function);
++static int  mach64_scaler_yuv422(int format);
++static rgba_t mach64_scaler_sample_yuyv(mach64_3d_t *ctx, int format, int passthrough, uint32_t base, uint32_t pitch, int x, int x_next, int uv_x,
++                          int uv_x_next, int y, int y_next, unsigned h_fraction, unsigned uv_fraction, unsigned v_fraction, int replicate);
++static int  mach64_scaler_source_inhibits(mach64_3d_t *ctx, int format, uint32_t base, uint32_t pitch, int x, int x_next, int y, int y_next,
++                              unsigned h_fraction, unsigned v_fraction, int replicate);
++#include "card_rules.h"
++
+ /* A pixel of a row at x, y: its source, Z test, blend and write. */
+ static inline void
+ mach64_3d_draw_pixel(mach64_3d_t *ctx, const mach64_3d_rows_job_t *job, mach64_3d_dither_t *dither, uint32_t addr, uint32_t z_addr,
+@@ -3111,6 +3132,11 @@ mach64_3d_draw_rows(mach64_3d_t *ctx, const mach64_3d_rows_job_t *job, uint32_t
+     mach64_3d_dither_t own;
+     int                threads = ctx->threads;
+ 
++    if (card_rules && job->px.rage2 && (job->dst.format == 3 || job->dst.format == 4 || job->dst.format == 6)) {
++        for (int i = 0; i < job->nrows; i++)
++            cr_row(ctx, job, &ctx->rows[i]);
++        return;
++    }
+     if (!mach64_3d_rows_shared(ctx, job, pixels)) {
+         for (int i = 0; i < job->nrows; i++)
+             mach64_3d_draw_job_row(ctx, job, &ctx->rows[i], &ctx->dither);
+@@ -3263,7 +3289,9 @@ mach64_3d_draw_trapezoid(mach64_3d_t *ctx, uint32_t cmd)
+         int pieces  = 0;
+         int lead_steps;
+ 
+-        if ((y >= job.dst.top) && (y <= job.dst.bottom)) {
++        if (rage2 && (card_rules & 1) && job.dst.format != 6)
++            pieces = mach64_3d_rage2_spans(lead, trail, fill_l2r, -4096, 4095, first, end, from);
++        else if ((y >= job.dst.top) && (y <= job.dst.bottom)) {
+             if (rage2)
+                 pieces = mach64_3d_rage2_spans(lead, trail, fill_l2r, job.dst.left, job.dst.right, first, end, from);
+             else
+@@ -3306,9 +3334,13 @@ mach64_3d_draw_trapezoid(mach64_3d_t *ctx, uint32_t cmd)
+                 lead_steps = -lead_steps;
+             mach64_3d_edge_step(&trail, &trail_err, trail_inc, trail_dec, trail_dir, trail_zneg);
+         }
+-        mach64_3d_interp_step_y(p);
++        int late = rage2 && (card_rules & 128) && (lead_dir == job.fill_dir);
++        if (!late)
++            mach64_3d_interp_step_y(p);
+         for (int step = 0; step < lead_steps; step++)
+             mach64_3d_interp_step_x(p);
++        if (late)
++            mach64_3d_interp_step_y(p);
+         y += y_dir;
+         if (rage2)
+             y = mach64_3d_sign_extend((uint32_t) y, 15);
+@@ -3394,6 +3426,10 @@ mach64_3d_draw_line(mach64_3d_t *ctx, uint32_t cmd)
+     mach64_3d_pixel_t  px;
+     mach64_3d_interp_t p;
+ 
++    if (card_rules && mach64_rage2_family(mach64) && (mach64_3d_dst_format(mach64) == 3 || mach64_3d_dst_format(mach64) == 4 || mach64_3d_dst_format(mach64) == 6)) {
++        cr_line(ctx, cmd);
++        return;
++    }
+     /* LINE_DIS loads the line without drawing it. */
+     if (cmd & LINE_DIS)
+         return;
+@@ -4025,6 +4061,11 @@ mach64_scaler_draw(mach64_3d_t *ctx)
+                                  ((((cntl >> ALPHA_FOG_SHIFT) & 3) == ALPHA_FOG_BLEND) || ctx->idct_render_intra);
+     uint32_t        vacc_advanced;
+ 
++    if (card_rules && mach64_rage2_family(mach64) && (dst_format == 3 || dst_format == 4 || dst_format == 6)) {
++        cr_scale(ctx);
++        return;
++    }
++
+     /* XL RRG 5-45 permits packed 24-bit output only for scaling, without
+        alpha blending. Keep it out of the 3D pixel-width table. */
+     if (dst_format == 5 && (((cntl >> ALPHA_FOG_SHIFT) & 3) == ALPHA_FOG_BLEND))
+diff --git a/src/video/vid_ati_mach64_accel.c b/src/video/vid_ati_mach64_accel.c
+index 73ee2ae..80ea8a3 100644
+--- a/src/video/vid_ati_mach64_accel.c
++++ b/src/video/vid_ati_mach64_accel.c
+@@ -1146,6 +1146,15 @@ int32_t
+ mach64_blit_calc_cmp_clr(mach64_t* mach64, uint32_t src_dat, uint32_t dest_dat)
+ {
+     int32_t cmp_clr = 0;
++    extern unsigned card_rules;
++
++    if ((card_rules & 16) && mach64_rage2_family(mach64)) {
++        int      fn = mach64->clr_cmp_cntl & 7, source = mach64->clr_cmp_cntl >> 24 & 3, code = mach64->dp_pix_width & 15;
++        uint32_t bits = (code == 6) ? ~0u : ((code == 2) || (code == 7)) ? 0xff : 0xffff;
++        int      equal = !(((source ? src_dat : dest_dat) ^ mach64->clr_cmp_clr) & mach64->clr_cmp_mask & bits);
++
++        return (source < 2) && (fn == 1 || fn == 3 || ((fn | 2) == 6 && !equal) || ((fn | 2) == 7 && equal));
++    }
+ 
+     switch (mach64->accel.clr_cmp_fn) {
+         case 1: /*TRUE*/

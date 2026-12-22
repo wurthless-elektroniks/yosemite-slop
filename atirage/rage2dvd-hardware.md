@@ -1,10 +1,11 @@
-# RAGE II+DVD on real hardware (pcipoke, 2026-12-10 to 2026-12-21)
+# RAGE II+DVD on real hardware (pcipoke, 2026-12-10 to 2026-12-22)
 
 What a real RAGE II+DVD PCI card showed in the pcipoke rig: board facts, power-on state, its BIOS init,
 what the Mac OS driver and the 3D extension do in MAME's `imacg3` (register trace), the result of
 replaying the macrun suite's RAGE IIC streams on the card, the coordinate and scissor fields of the
 2D engine, the 3D engine and the front-end scaler, the 3D registers: what they keep and what a
-trapezoid leaves in them, both dither modes, what 3D writes to a pixel's alpha, blending and fog, Z, and which texel a pixel reads. pcipoke itself lives in its own repository;
+trapezoid leaves in them, both dither modes, what 3D writes to a pixel's alpha, blending and fog, Z, which texel a pixel reads, and how
+the front-end scaler scales, and colour compare. pcipoke itself lives in its own repository;
 the run directories named here are under its `results/`.
 
 Tags: **[H]** measured on the card (pcipoke run named); **[E]** the card's BIOS POST run in an x86
@@ -212,8 +213,8 @@ Trapezoids (3D, both edges vertical: ERR −1, INC 0):
 The front-end scaler, programmed after 86Box's model, draws: SCALE_3D_CNTL 0x40 (SCALE_3D_FCN 1),
 DP_SRC 0x500, DP_PIX_WIDTH 0x30030303 (ARGB1555 source and destination), SCALE_OFF 0x1C0, SCALE_WIDTH
 0x1DC, SCALE_HEIGHT 0x1E0, started by a DST_HEIGHT_WIDTH write. [?] The suite writes the pitch to both
-0x1EC and 0x350 and the increments to both 0x1F0/0x1F4 and 0x3C0/0x3CC (tiny, over a white source),
-so which of those the chip uses is open.
+0x1EC and 0x350 and the increments to both 0x1F0/0x1F4 and 0x3C0/0x3CC (tiny, over a white source).
+Those are the same registers at two addresses ("3D registers"). What it draws: "The front-end scaler".
 
 ## 3D registers [H]
 
@@ -272,8 +273,9 @@ trapezoid; the trailing edge vertical unless stated.
   - past the top draws the top: a red 240 rising by 1 a pixel holds 31 (ARGB1555) from 255 on; a red
     of 300 (0x12C0000) falling by 8 a pixel draws 31 until it passes 255, then falls smoothly; green
     0x1000000 (256) draws 31; reds of 271 and 287 (0x10F0000, 0x11F0000) draw 31;
-  - but 0x1FF0000 (blue −1) draws 0. So with bit 24 set, 0x100 to at least 0x12C counts as too big
-    and 0x1FC, 0x1F8 and 0x1FF as negative. [?] Where between 0x12C and 0x1F8 the boundary is.
+  - but 0x1FF0000 (blue −1) draws 0. The boundary is halfway (run 20261222-095820, every value): with bit 24 set, 0x100 to
+    0x17F are too big and draw 255, 0x180 to 0x1FF are negative and draw 0. The same for alpha, and for Z's integer: 0x10000
+    to 0x17FFF write 0xFFFF, 0x18000 to 0x1FFFF write 0.
   - Z (the Z buffer on, always passing): 65520 rising by 1 a pixel writes 0xFFFF from 65535 on; 4
     falling by 1 writes 0 from 0 on; 65530 rising by 4 a row writes 0xFFFA, 0xFFFE, 0xFFFF.
 - **S and T only walk properly when texturing.** With SCALE_3D_FCN 2 (texture) every S/T register
@@ -469,8 +471,8 @@ signed. The two engines use DST_BRES_DEC differently:
   DEC = −2 major in the 3D engine; INC is 2 minor in both. The 3D values draw too shallow a line in the 2D engine.
 - **An error of exactly 0** steps the minor axis while DST_BRES_SIGN is clear and doesn't while it is set, in every
   octant and both engines.
-- **3D, error still above 0 after DEC**: DEC is added a second time instead of INC. The minor axis steps once and there is
-  no third DEC. Usual set-ups never get there (it takes a start error or an INC that is too large).
+- **3D, error still above 0 after DEC** (or 0 with DST_BRES_SIGN clear, run 20261222-095820): DEC is added a second time instead of
+  INC. The minor axis steps once and there is no third DEC. Usual set-ups never get there (it takes a start error or an INC that is too large).
 - **Length**: LNTH bits 14:0 pixels with DST_LAST_PEL set, one fewer with it clear; 0 draws nothing. A point is a
   length of 1 with DST_LAST_PEL set.
 - **LNTH bit 31** (LINE_DIS) set: no line, and the registers stay as written.
@@ -482,7 +484,10 @@ signed. The two engines use DST_BRES_DEC differently:
 in Y, both on a diagonal step, whichever axis is the major one. The interpolators wrap in their fields.
 
 **The diffusion carry** ("Dithering") runs on along a line and into the next one. Pixels cut by the scissor or failed by Z
-add to it. With DITHER_INIT set it restarts at every pixel, so a line drawn that way has no diffusion.
+add to it; the last pixel, left out with DST_LAST_PEL clear, doesn't. With DITHER_INIT set it restarts at every pixel, so a line drawn
+that way has no diffusion.
+
+**Blending, fog, alpha and Z** work on lines as in trapezoids (run 20261222-095820).
 
 **2D lines** take the scissor, DP_MIX (XOR checked) and DP_WRITE_MASK as fills do. A mono pattern lies on the screen as
 in a fill (X mod 8, Y mod 8), not along the line; the Rage 128 reads it along the line. With **DST_POLYGON_EN** an X-major
@@ -763,8 +768,10 @@ pixel names the texel it read. Filtering is in the next section.
 - Entries are 8 bits and the texture reads all 8, with the DAC in 6- or 8-bit mode (DAC_CNTL bit 8); a
   6-bit read shows the top 6 bits, and a byte written through the DAC ports in 6-bit mode is stored as
   its low 6 bits shifted up (seen on one entry, the fixed one, run 20261216-144036).
-- TEX_PALETTE reads back 0, and alone (no DAC_CNTL bits during the write) it changed nothing that a
-  draw showed [?: the draws lacked bit 11 too]. CONFIG_STAT0 bit 5, which the Mac driver sets around
+- TEX_PALETTE reads back 0. **Its writes reach the palette only with DAC_CNTL bits 10 and 11 both set**; bit 8 doesn't matter (run
+  20261222-095820, all 256 entries read back through the ports). With neither, or bit 11 alone, nothing changes; with bit 10 alone only
+  entry 0 does, to one of the last colours written. The DAC's read port gives the same odd colour for every entry while both are set.
+  CONFIG_STAT0 bit 5, which the Mac driver sets around
   its first load, makes no difference.
 - The Mac driver's sequence for the chips it supports (RAGE II 0x201–0x205, IIC, LT; see
   [rage-mac-suite-results.md](rage-mac-suite-results.md), "Palettes") keeps bits 8, 10 and 11 set while
@@ -903,10 +910,152 @@ pcipoke `device-tests/rage2_vram_weak.py`, run 20261221-154429, both cards; `too
   minified bilinear draw is to be suspected first. pcipoke's boot VRAM test doesn't catch it, and couldn't: it's not the
   memory.
 
+## The front-end scaler [H]
+
+pcipoke `device-tests/rage2_scaler.py`, runs 20261222-091435 and 20261222-092943 (90 cases on each card); `tools/rage2_scaler_report.py
+RUN`. **Both cards draw every case the same**, and the rules below give every pixel of 88 of them (the other two are listed at the end).
+
+**Starting it.** With SCALE_3D_FCN 1 and DP_SRC's foreground source 5, a write of DST_HEIGHT_WIDTH, DST_X_WIDTH or DST_WIDTH draws a
+stretched copy (DST_HEIGHT alone starts nothing). With foreground source 1 the same write is a plain fill with DP_FRGD_CLR. With 3, a
+copy, the engine stalls until it's reset.
+
+| Register                                                       | What                                                                                              |
+|----------------------------------------------------------------|---------------------------------------------------------------------------------------------------|
+| SCALE_OFF 0x1C0 (TEX_0_OFF)                                    | the source, a byte address                                                                        |
+| SCALE_PITCH 0x1EC (S_Y_INC)                                    | pixels a row                                                                                      |
+| SCALE_WIDTH 0x1DC, HEIGHT 0x1E0 (TEX_7_OFF, TEX_8_OFF)         | the source's size; a height of 0 acts as 1                                                        |
+| SCALE_X_INC 0x1F0 (RED_X_INC), SCALE_Y_INC 0x1F4 (GREEN_X_INC) | source pixels a pixel and a row, 16 fraction bits                                                 |
+| RED_START 0x3C8, SCALE_VACC 0x1F8                              | where the first pixel and row are in the source, 16 fraction bits                                 |
+| BLUE_START 0x3E0, BLUE_X_INC 0x3D8                             | YUV: the pace of the chroma, in pairs of pixels, see below                                        |
+| DP_PIX_WIDTH 31:28                                             | the source's format: 2 CL8, 3 ARGB1555, 4 RGB565, 6 ARGB8888, 7 RGB332, 11 YUV 4:2:2, 15 ARGB4444 |
+
+**Which source pixel.**
+
+- An accumulator is **a source pixel and a signed 21-bit remainder**, 16 bits of it the fraction. The source pixel starts at 0, the remainder
+  as the start. Whenever the remainder isn't negative, its whole pixels go to the source pixel; every step adds the increment, wrapping at
+  21 bits. The low 4 bits of starts and increments are dropped.
+- So a start is −16 to just under 16 source pixels (16 is −16, 33 is 1), and below 0 the first pixel repeats until the remainder has
+  caught up. The source pixel itself runs on: sources up to 1024 pixels wide were drawn.
+- Increments work up to just under 16. From there on bit 20 makes the remainder negative and the walk stops now and then: 20.25 goes 0, 0,
+  8, 8, 17, 17. 36.25 is 4.25 and 130 is 2. A negative one doesn't walk backwards: −0.5 stays for 33 pixels and then jumps by 15.
+- Past the source its last pixel repeats.
+- The first pixel drawn gets the start whatever DST_X_DIR and DST_Y_DIR say: a rectangle drawn backwards is a **mirror image**.
+- No sign of a line buffer running out: 1024 pixels filter like 48.
+
+**The filter.** Unless SCALE_PIX_REP (SCALE_3D_CNTL bit 8) is set, a pixel is weighted from the four around its position by the top **4
+fraction bits**, down first and then across. Each step is rounded like the blend between two mip levels ("Texturing: filtering and
+blending between levels"): with p and q weighted 16 − f and f, ((p (16 − f) >> 3) + (q f >> 3) + 1) >> 1. There's no half-pixel offset: a
+position of exactly n is source pixel n.
+
+**What a scaled pixel goes through** is mostly what a 3D pixel does:
+
+- 5- and 6-bit channels are widened by repeating their top bits while SCALE_3D_CNTL bit 0 is set, with zeros while it's clear.
+- Blending and fog as in 3D. Without TEX_MAP_AEN, or with the alpha mask on, the alpha is ALPHA_START's. **With it, it's the wrong pixel's**: the source pixel to the
+  right of the one drawn, never filtered; and when filtering, also one down, unless the weight down is 0.
+- The alpha mask kills pixels as in 3D. When filtering it looks at the source pixel closest to the position. Colour compare: see the next section.
+- The Z test and Z writes apply, from Z_START.
+- ALPHA and Z add their X increment at every pixel along a row and their Y increment at every row, whichever way the rectangle is drawn (runs
+  20261222-095820 and 20261222-105853).
+- **DP_MIX applies** (XOR and "leave" tried), and so does DP_WRITE_MASK.
+- The dither is 3D's in all its modes, with the diffusion carry running on from row to row. The alpha bit or byte is written 0.
+
+**CL8 sources** (run 20261222-095820) draw the DAC's palette and are filtered as its colours. As with textures it takes DAC_CNTL bit 11; without it
+every pixel is one arbitrary entry that changes from boot to boot on the II+DVD (0, then 0x80) and is 0 on the IIC.
+
+**YUV 4:2:2 sources** (the same run, every luma against 81 pairs of chroma, and noise; run 20261222-105853 for the chroma's walk, the compare, the
+mask and the alpha; run 20261222-110840 for shrunk sources and the last three while filtering): **format 11 is U, Y0, V, Y1** in memory, and these rules give every
+pixel, one to one and enlarged:
+
+- Luma and chroma are filtered separately, each by the filter above, as they are in the source. Down, the chroma goes with the luma.
+- **Across, the chroma is a shift register of two pairs**, first pairs 0 and 1. Whenever BLUE_START + x BLUE_X_INC reaches a new pair, the second one
+  moves up and the pair after the luma's own is loaded behind it. The filter works between the two, by BLUE's fraction. So BLUE gives the
+  fraction and the pace but not the place: at half the luma's start and increment, as a driver sets it, that's the right pair; an increment of 0
+  keeps pair 0, and one of 1.0 with a luma increment of 1.0 stays with the luma. Whole pairs in BLUE_START are shifts at the first pixels,
+  one each, and a new pair reached in one of them is lost. Two pairs in one step put the luma's own pair in front; three or four, the one before it
+  (luma increments of 3 and 7 tried). So a source shrunk by more than about 4 has its chroma one pair to the left. [?] The second pair then.
+- Then the result is converted, every product rounded down. With y = Y clamped to 16..235, less 16, and u, v = U, V clamped to
+  16..240, less 128:
+
+      L = 9 y >> 3
+      R = L + (25 v >> 3)
+      G = L - (25 u >> 6) - (13 v >> 4)
+      B = L + 2 u                              each clamped to 0..255
+
+- SCALE_3D_CNTL bit 10 makes U and V signed (their top bit is inverted first). Bit 0 makes no difference.
+- **Colour compare takes the source unconverted**: U, Y and V in the places of red, green and blue. While filtering, the two source pixels on the right have the
+  chroma's second pair, not necessarily their own, and with SCALE_3D_CNTL bit 9 clear only the upper two count while the weight down is 0.
+- **The alpha is bit 0 of the pair's second luma byte**, 0 or 255 for both its pixels, and the alpha mask looks at the same bit. With TEX_MAP_AEN and no
+  mask it's the next source pixel's, as always. While filtering, an odd source pixel in the row below has bit 4 of that byte instead of bit 0. So neither is of any
+  use with a picture.
+- **The closest source pixel**, for the mask and for the compare with bit 9 set, is the right one only if the luma's and the chroma's fraction are both
+  at half or more (doubled pictures tried); down, as with other sources.
+- **Format 12** has the same byte order but repeats the source's first row for the whole rectangle, on both cards, whatever SCALE_VACC and SCALE_Y_INC
+  say. [?] What it's for.
+
+**Afterwards** DST_X, DST_Y, DST_WIDTH, DST_HEIGHT and RED_START are as written. SCALE_VACC has moved, but not to the next row: it holds
+the last row's fraction, plus 1.0 if the last step reached a new source row. A second draw without a new SCALE_VACC starts from there. (Its upper
+bits differ after a start or an increment past 16. [?])
+
+**Time a pixel** (`rage2_time.py`, run 20261222-093100, 512 pixels a row, engine clocks as in "Time a pixel, by mode"):
+
+| Mode                           | II+DVD, clocks | IIC PCI, clocks | II+DVD, ns | IIC PCI, ns |
+|--------------------------------|----------------|-----------------|------------|-------------|
+| own size, filtered, 16 bpp     | 1.85           | 1.54            | 28         | 21          |
+| doubled, filtered, 16 bpp      | 1.51           | 1.30            | 23         | 17          |
+| doubled, SCALE_PIX_REP, 16 bpp | 1.41           | 1.10            | 21         | 15          |
+| doubled, filtered, 32 bpp      | 2.70           | 2.20            | 40         | 29          |
+
+The filter is nearly free: a quarter of what a bilinear texture costs. A 320 × 240 picture doubled to 640 × 480 at 16 bpp takes about 7 ms on the
+II+DVD and 5 ms on the IIC.
+
+**Not explained, and not worth it:** a source width of 0 (one wrong pixel over the whole rectangle), and error diffusion at ARGB8888, which
+scales the channels down here as in 3D.
+
+## Colour compare [H]
+
+CLR_CMP_CNTL 0x308, CLR_CMP_CLR 0x300, CLR_CMP_MASK 0x304: drops pixels by a colour. The Mac OS 3D driver makes entry 0 of a CL8 texture transparent with
+it (CLR_CMP_CNTL 0x02000005, [rage-mac-suite-results.md](rage-mac-suite-results.md)). pcipoke `device-tests/rage2_compare.py`, run 20261222-095820,
+108 cases, `tools/rage2_compare_report.py RUN`: **both cards draw every case the same**, and the rules give every pixel.
+
+A value and CLR_CMP_CLR are compared in the bits set in CLR_CMP_MASK. Bits 2:0 say when the pixel is dropped:
+
+| Function | Drops the pixel when                            |
+|----------|-------------------------------------------------|
+| 0        | never                                           |
+| 1, 3     | always                                          |
+| 2        | never; but **always** if the value is the texel |
+| 4, 6     | not equal                                       |
+| 5, 7     | equal                                           |
+
+Bits 25:24 say which value:
+
+| Source | Value                                                |
+|--------|------------------------------------------------------|
+| 0      | the destination, in the surface's own format         |
+| 1      | the pixel to be written, in the surface's own format |
+| 2      | the texel, widened to 8 bits a channel               |
+| 3      | nothing: never drops                                 |
+
+- **The pixel to be written** is the one after lighting and blending but before DP_MIX. In a 2D copy or fill it's the source pixel, at ARGB8888 with
+  its alpha.
+- The destination and the pixel to be written aren't widened at 15 and 16 bits: CLR_CMP_CLR holds the pixel as it is in memory.
+- **The texel** is taken before lighting and blending, widened by repeating its top bits; a CL8 texel is its palette colour. **Its alpha counts as 255**
+  whatever it is. Shaded draws and the 2D engine never drop by the texel.
+- **Filtered textures: SCALE_3D_CNTL bit 9 decides** (86Box calls it NEAREST_TEX_VIS). Set, only the texel at the position counts, the one point
+  sampling would draw. Clear, **any** of the four that are filtered drops the pixel. The Mac driver sets it (0x01290285).
+- The scaler: bit 9 set, the source pixel closest to the position; clear, any of the four (with a weight of 0 down
+  the upper two: seen with a YUV source, [?] others). With SCALE_PIX_REP, the source pixel.
+- **The alpha mask doesn't look at bit 9**: always the texel at the position, in the scaler always the source pixel closest.
+- A dropped pixel writes no Z, but adds to the diffusion carry. Lines work like trapezoids.
+- In the 2D engine it applies to fills and copies.
+
+**DP_MIX applies to 3D pixels** as well (run 20261222-095820, XOR, leave, NOT D OR S and 0, at ARGB8888 and ARGB1555): the pixel after the dither is the source.
+DP_WRITE_MASK comes after it.
+
 ## The rules against the macrun streams [H]
 
 pcipoke `tools/rage2_render.c` draws from register writes alone by the rules on this page (trapezoids, lines, 2D fills,
-copies and host data, textures, Z, mask, lighting, fog, blending, dithering; `tools/rage2_render.py` for other reports);
+copies and host data, textures, Z, mask, colour compare, lighting, fog, blending, dithering, DP_MIX; `tools/rage2_render.py` for other reports);
 `tools/macrun_replay.py RUN...` draws every macrun stream with it and compares each surface the card saved, byte for byte.
 On run 20261210-135737 (this card) and 20261218-082339 (a PCI RAGE IIC):
 
@@ -932,12 +1081,70 @@ SCALE_3D_CNTL 0x5E290285, TEX_BLEND_FCN 3, BILINEAR_TEX_EN, mask on, no blending
 magnified, so it draws exactly what TEX_BLEND_FCN 2 does (the same surface as mipsweep/base, CRC for CRC). Minified, it
 draws level L bilinear and the weight goes nowhere: see "Texturing: filtering and blending between levels".
 
+## Whole pictures from programs [H]
+
+MAME's imacg3 (Mac OS 9, its emulated RAGE IIC) recorded what the driver sent for four pictures, and pcipoke `device-tests/rage2_scenes.py` sent it to the cards (run
+20261222-115336, and 20261222-115735 twice a card: straight through, and waiting for the engine after every draw). `tools/rage2_render.c` and MAME's renderer give the
+same pictures as each other, colour and Z. The IIC here is a PCI card of a later revision (0x7A) than the iMac rev. A's chip. Pixels that differ from the renderers, in colour, over
+the three drawings:
+
+| Picture                                 | 3D draws | II+DVD             | PCI RAGE IIC |
+|-----------------------------------------|----------|--------------------|--------------|
+| Scrapbook, the dart, one angle          | 1,267    | 0, 2, 0            | 0, 2, 0      |
+| Scrapbook, the dart, another angle      | 1,443    | 0, 1, 3            | 1, 1, 2      |
+| Nanosaur, rock walls close up           | 433      | stuck, 0, 0        | 0, 0, 0      |
+| Nanosaur, the pause menu over the scene | 1,796    | stuck, 0, 0        | 0, 0, 0      |
+
+- **Now and then a pixel that should fail the Z test passes.** Of the six different places where Z differs in the second dart, five hold exactly the colour and Z of a
+  later draw that lay behind what was there. On the IIC (218, 50) did so all three times: draw 1308 wrote 0xB673, and 0xB684 from draw 1324 got past Z LESS. All are
+  slivers one or two pixels wide, and waiting for the engine between draws doesn't prevent it. As if the test read an old Z [?]. The sixth, (215, 61) on the II+DVD, has a Z
+  that no draw gives by the rules [?]. This may be the odd Z pixel that the slips in "Dithering" start with [?]. Not worth emulating.
+- The two pixels of the first dart, the same on both cards, have the last draw's Z but not its colour [?].
+- **The II+DVD's engine can get stuck if 3D's registers are written while a 2D fill runs.** Drawn 20 times over (runs 20261222-120124 to -120801), it stuck in 27 of 164
+  drawings sent straight through, in all four pictures, and in none of 84 that waited for the engine after every draw. See the next section.
+
+**Flaws in these pictures that are the real thing:**
+
+- **Green lines along the tiles of Nanosaur's rock walls.** The bilinear filter reads half a texel past a texture's edge, the chip only wraps, and the opposite edge of
+  that texture is grass. Point sampled there are no lines but for a few single points.
+- **Dark patches on the dart's blue fins.** Z fighting: a fin is a thin solid, its lit and its dark face a few units of Z apart (0xB156 and 0xB151 at one pixel). The
+  driver snaps the corners to quarter pixels, and with Z changing by about 100 a pixel there that moves a face by more than the gap.
+
+## Writing registers during a 2D fill can hang the II+DVD [H]
+
+pcipoke `device-tests/rage2_fill_draw.py`, run 20261222-121115: the Mac OS driver's sequence of fills, 3D set-up and a small shaded trapezoid, 60 times for each variant. How
+often the II+DVD's engine got stuck (GUI_ACTIVE set for good, until an engine reset):
+
+| Variant                                                       | Stuck, of 60 |
+|---------------------------------------------------------------|--------------|
+| as the driver sends it, without waits (fills of 364 × 164)    | 5            |
+| **waiting for the engine after the fills**                    | **0**        |
+| **no fill**                                                   | **0**        |
+| waiting only just before the write that starts the trapezoid  | 6            |
+| one fill instead of two                                       | 7            |
+| fills 8, 40, 100, 300 rows high                               | 11, 3, 5, 1  |
+| fills of 640 × 480                                            | 34           |
+| 50 or 200 more register writes before the trapezoid           | 7, 7         |
+| SRC_CNTL and source size variations                           | 2 to 7       |
+| Z off                                                         | 10           |
+| nothing after the trapezoid                                   | 8            |
+
+**The PCI RAGE IIC (rev 0x7A) never stuck**, 0 of 1,080. The iMac rev. A has an earlier revision of the RAGE IIC, which hasn't been tested.
+
+- **It's the fill that doesn't end.** The engine also stays busy if the trapezoid is never started. With Z on, a trapezoid behind it is loaded and never draws. With Z off
+  both trapezoids are walked and the engine is still busy afterwards.
+- A 2D fill followed at once by the registers of a 3D draw is enough. Which of them does it isn't known [?], nor why the macrun streams, which do the same, never stuck in some
+  2,500 cases [?].
+- **Wait for GUI_ACTIVE to clear between a fill and 3D set-up.** The Mac OS driver spins until it is clear before a large batch of writes
+  ([rage-mac-ati3daccel.md](rage-mac-ati3daccel.md)), so it probably never runs into this, whatever the chip [?]. Nothing for an emulator to do.
+
 ## For MAME (and 86Box)
 
 - MAME's `atirageiidvd_device` reports revision 0x3A (marked TODO); the card is **0x9A**. Subsystem at
   power-on is 0000:0000 (the BIOS then writes 1002:4755); MAME hard-codes 1002:6987.
 - PLL index wraps at 16 on the II+DVD.
 - GEN_TEST_CNTL bit 3 and DAC_CNTL bits 26:24 are read-only on this card.
+- TouchMaster's SC_LEFT_RIGHT 0x1FFF3FFF clips everything, in every engine, on both cards (see "Coordinate and scissor fields").
 - Engine addresses past the end of VRAM wrap.
 - Texturing (above): first-order S/T increments without their low 5 bits at every step, second-order
   terms in full; the 9/8 level rule; CL8 through the DAC
@@ -977,44 +1184,35 @@ draws level L bilinear and the weight goes nowhere: see "Texturing: filtering an
   while SCALE_3D_FCN is 0, the edge walk, linear colour/alpha/Z stepping that saturates on the way to
   the pixel, drawn colours and Z clamped (not wrapped) at both ends, S/T walked properly only when
   texturing.
-- MAME's atirage has no 3D; the replay has been compared with 86Box instead, see [rage2dvd-86box.md](rage2dvd-86box.md).
-- A reference: pcipoke `tools/rage2_render.c` (about 600 lines of C) draws every macrun stream as the cards do, slips and
+- The front-end scaler (above): 4-bit weights, a signed 21-bit remainder, DP_MIX counts, the blender's alpha from the next source pixel; YUV filtered
+  first and converted after.
+- Colour compare (above) works in the 3D engine, the scaler and the 2D engine; without it the Mac driver's transparent textures are solid. DP_MIX
+  applies in 3D.
+- TEX_PALETTE is ignored unless DAC_CNTL bits 10 and 11 are both set.
+- Mainline MAME's atirage has no 3D (December 2026). A renderer written from these rules, on a branch, draws all 2,560 macrun streams
+  byte-identical to `rage2_render.c` below. 86Box's mach64 3D is compared in [rage2dvd-86box.md](rage2dvd-86box.md).
+- A reference: pcipoke `tools/rage2_render.c` (about 670 lines of C) draws every macrun stream as the cards do, slips and
   CL8 colours aside (see "The rules against the macrun streams"). An emulator can be checked against it surface for
   surface, or against the cards' runs with `tools/macrun_replay.py`.
 
 ## Open
 
-- ~~What triggers the stall.~~ Done: a long draw, see "Trapezoid walk".
-- ~~Fog's colour; the blend arithmetic; factor codes 6 and 7.~~ Done, see "Blending and fog".
-- ~~A closed form for the blend product T(x, f).~~ Found 2026-12-21, see "Blending and fog".
-- CL8 without DAC_CNTL bit 11: where V comes from. ~~Whether it changes between boots.~~ It does (0xD7,
-  then 0x53), see "Texturing".
-- Texturing: DAC_CNTL bit 10 (V = 1 without bit 11); TEX_PALETTE writes without the DAC_CNTL
-  bits. ~~Filtering of CL8 and of non-square maps, TEX_BLEND_FCN 1 and 3 on minified noise, what the mask and blender get
-  from FCN 3.~~ Done 2026-12-21, see "Texturing: filtering and blending between levels", non-square maps past their short
-  side included. ~~Whether the mip level's step is the
-  increment with or without its low 5 bits.~~ Found 2026-12-21: XINC as walked, and Y_INC plus XY_INC2 without its low 7
-  bits along the span, see "Texturing".
-- ~~Blending into 16 bpp; what a cut pixel reads as its destination.~~ Done 2026-12-21, see "Blending and fog".
-- ~~TEX_LIGHT_FCN, the blender's alpha, filtered alpha.~~ Done 2026-12-21, see "Lighting a texture".
-- ~~The diffusion rule against the macrun triangles' surfaces.~~ Done 2026-12-21: exact, once the carry
-  runs on from span to span, see "Dithering".
-- What makes the diffusion carry slip now and then. Each slip starts at one pixel whose Z differs (2026-12-21).
-- Times of lines, of host data, and of any draw while the CRTC fetches the screen; whether they depend on where colour, Z and
-  texture lie in VRAM.
-- ~~The scissor width of the 2D engine and whether the scaler is scissored.~~ Done: 13 bits, and
-  scissored, see "Coordinate and scissor fields". ~~The same suite on a PCI RAGE IIC (4756h).~~ Done
-  2026-12-17: the same widths, 0x1FFF3FFF clips the scaler too, see
-  [rage2c-pci-hardware.md](rage2c-pci-hardware.md).
-- ~~Trapezoids: the wrapped part of a crossed row left of 0.~~ Drawn like any other pixel, before the row's start
-  (2026-12-21, see "Coordinate and scissor fields").
-- Lines: whether a last pixel left out by DST_LAST_PEL adds to the dither carry; blending, fog and alpha on lines; colour
-  patterns; in the 3D engine, a DEC that leaves the error at exactly 0.
-- The scaler: which of the duplicated pitch and increment addresses it reads.
-- ~~DST_X/DST_Y after a 2D fill.~~ Done 2026-12-21: they keep the start position, see "Coordinate and
-  scissor fields".
-- ~~S/T in a shaded trapezoid; colours below 0; Z past its range.~~ Done, see "3D registers".
-- Where a colour value with bit 24 set turns from "too big" (0x100..0x12C draw 255) to "negative"
-  (0x1F8..0x1FF draw 0), and the same for Z with bit 16 of its integer.
-- ~~Compare run 20261210-135737 with 86Box's mach64 3D on the same streams.~~ Done: [rage2dvd-86box.md](rage2dvd-86box.md).
-- cifrun (Windows ATI3DCIF, which accepts 0x4755) only if the results point at a IIC vs II+DVD difference.
+Closed for now, 2026-12-22. Nothing here is needed to emulate the RAGE II family's 3D engine; the sections named have what is known.
+
+- **Worth a look at a monitor**: whether DAC_CNTL bit 10 makes 15, 16 and 32 bpp screens bypass the DAC's palette, and so the
+  gamma table. The Mac driver sets it to draw with CL8 textures, which use the same palette, and leaves it set. A register read can't
+  tell.
+- **CL8 without DAC_CNTL bit 11**: where V comes from (0xD7 on one boot, 0x53 on another), and why V is 1 with bit 10 alone
+  ("Texturing: addressing, mip level, palette").
+- **Slips**: what makes the diffusion carry slip, and a pixel that should fail the Z test get drawn, now and then, always in thin slivers.
+  A place to start: one pixel of the second dart does it every time on the PCI RAGE IIC ("Dithering", "Whole pictures from programs").
+- **The II+DVD's hang**: which register, written during a 2D fill, does it ("Writing registers during a 2D fill can hang the II+DVD").
+- **The scaler**: what source format 12 is for; which chroma pair is second when a YUV source is shrunk by more than about 4 with the filter
+  on.
+- **Dithering at a 32 bpp destination**: the rule. The channels come out scaled down ("Dithering"); the Mac driver turns it off there.
+- **Lines**: colour patterns.
+- **Times** of lines, of host data and of draws while the CRTC fetches the screen; whether they depend on where the surfaces lie in
+  VRAM. FIFO depth, and how GUI_STAT's free count falls while the engine is busy.
+- **Not tested, no card**: the 3D RAGE (4754h revision 00), the AGP RAGE IICs (4757h, 4759h, 475Ah), RAGE IIC revision 0x3A (the one the Mac
+  driver accepts) and the Rage Pro family.
+- Windows' ATI3DCIF on the card (cifrun accepts 0x4755): only if something points at a difference the Mac driver's streams don't show.

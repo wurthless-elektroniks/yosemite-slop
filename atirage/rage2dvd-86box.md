@@ -1,4 +1,4 @@
-# RAGE II+DVD vs 86Box's mach64 3D (2026-12-10)
+# The RAGE II family's real cards vs 86Box's mach64 3D (2026-12-10 to 2026-12-22)
 
 The macrun RAGE IIC streams that ran on the real RAGE II+DVD (pcipoke run 20261210-135737, see
 [rage2dvd-hardware.md](rage2dvd-hardware.md)) replayed through 86Box's Rage II+ draw engine, and the
@@ -11,6 +11,60 @@ for the 2026-12-16 dither sections; run 20261216-101734 in "Alpha writes"; run 2
 runs 20261216-143152 to -151005 in "Texturing"); **[86]** 86Box
 master at fc2e44d1c (9dde9d77c in "Leads followed", ed0ff7fb6 in "Field widths", "3D registers" and "Trapezoid walk", a8b3f3d19 in "86Box master a8b3f3d"), its mach64 3D engine (`vid_ati_mach64_3d.c`) unchanged unless stated; **[A]** analysis of the card's pixels against 86Box's
 pre-dither colour for the same pixel (scripts below); **[?]** unconfirmed.
+
+**Start with the next section**: it is the current state. The sections after it are the record, each against the 86Box master it names; much of what they list has
+gone into 86Box since. What to tell 86Box's developers is written up on its own in [86box-report.md](86box-report.md), with every rule and what 86Box does instead.
+
+## Where 86Box stands: master d676a6aac (2026-12-22) [H] [86]
+
+Its 3D engine and scaler are the same as in a8b3f3d19 (only the overlay and the border colours changed), and the 2,560 macrun streams draw the same surfaces to the byte. New here:
+every suite that keeps its register writes was replayed through 86Box's engine, on both chips, and every rule in [rage2dvd-hardware.md](rage2dvd-hardware.md) was put into it behind a switch (except
+TEX_PALETTE's DAC_CNTL bits, the IIC's source factors 6 and 7, and the registers a line leaves)
+([analysis-card-rules.patch](rage2dvd-86box-scripts/analysis-card-rules.patch)). "Exact" is byte for byte, Z included:
+
+| Cases                                                        | Runs                       | Count | Exact now | With the rules | What is left                                                                     |
+|--------------------------------------------------------------|----------------------------|-------|-----------|----------------|----------------------------------------------------------------------------------|
+| macrun streams                                               | 20261210-135737            | 2,560 | 126       | 2,532          | 14 CL8 (palette artefact), 10 geom and 2 snap (slips), 2 the replay gave up on   |
+| mip maps, filters, light (`rage2_trilinear`)                 | 20261221-150805            | 49    | 3         | 43             | 6 short-sided maps that read memory the run didn't save                          |
+| short-sided maps, the memory known (`rage2_trilinear_shape`) | 20261221-155358            | 11    | 0         | 11             |                                                                                  |
+| crossed rows (`rage2_crossed`)                               | 20261221-160343            | 13    | 12        | 13             |                                                                                  |
+| colour compare, mixes, lines, CL8, YUV                       | 20261222-105853, -110840   | 170   | 66        | 169            | CL8 without DAC_CNTL bit 11                                                      |
+| front-end scaler                                             | 20261222-092943            | 90    | 7         | 88             | a source width of 0; diffusion at ARGB8888                                       |
+| four pictures from Mac OS programs (`rage2_scenes`)          | 20261222-115336            | 4     | 2         | 4              |                                                                                  |
+
+The counts are the RAGE IIC's where a run has both cards; the II+DVD gives the same ones, except 39 instead of 43 in `rage2_trilinear`, where four cases have one to four pixels of its
+flaky fetch.
+
+With the switches off the patched engine draws what 86Box draws, everywhere. So the rules account for every difference, and the macrun cases left are the ones no renderer gets
+(rage2dvd-hardware.md, "The rules against the macrun streams").
+
+**What each rule is worth**: all of them on but one.
+
+| Rule left out                                                 | Exact of 2,560 macrun | Also shows in                                              |
+|---------------------------------------------------------------|-----------------------|------------------------------------------------------------|
+| the diffusion carry runs on (86Box: starts again every span)  | 129                   | lines, diffused scaling                                    |
+| a span against the edge steps by a NOT                        | 1,890                 |                                                            |
+| the order of the lead's and the row's S/T steps               | 1,891                 |                                                            |
+| TEX_LIGHT_FCN by T, unfiltered alpha                          | 2,147                 | 9 of the 43 light and filter cases                         |
+| rounding of the filter and of the blend between levels        | 2,385                 | 31 of the 43, 8 of compare                                 |
+| the mip level's step down follows the span                    | 2,522                 |                                                            |
+| TEX_BLEND_FCN 1 to 3 (alpha, mask, FCN 2 alone)               | 2,532                 | 21 of the 43                                               |
+| maps past their short side                                    | 2,532                 | all 11                                                     |
+| colour compare                                                | 2,532                 | 36 of 162                                                  |
+| DP_MIX on 3D pixels                                           | 2,532                 | all 8 of its cases                                         |
+| a scaled pixel's end: alpha 0, T, fog                         | 2,532                 | 79 of the 88 scaler cases (49 of them only by their alpha) |
+
+The carry on its own takes 126 to 1,805. It is the largest number and the least urgent for 86Box: ATI's Windows ATI3DCIF.DLL uses the ordered dither by default
+(SCALE_3D_CNTL 0x020002CF, [rage-pro-3d-registers.md](rage-pro-3d-registers.md)), which 86Box has right.
+
+**Two findings of ours that 86Box took over were wrong**, both corrected here since: the carry's restart, and TEX_BLEND_FCN 2 without BILINEAR_TEX_EN while magnified, which draws nothing (the
+table in "Texturing" said point sampled).
+
+**The IIC.** 86Box leaves its fields as they were before bb969a309: 14-bit horizontal scissors, for TouchMaster II, and with them none of the II+'s other field behaviour. The PCI IIC measures like the II+DVD in all
+of it. In 86Box's IIC 0x1FFF3FFF draws and 0x0FFF1000, the open scissor in 13 bits, doesn't, in the 2D engine, the 3D engine and the scaler alike; on the card it's the other way round. Its
+source factors 6 and 7 are the II+DVD's; the IIC takes them as 4 and 5.
+
+To run this again: pcipoke `tools/mach64_86box/` (README there).
 
 ## The comparison
 
@@ -171,7 +225,8 @@ Left:
   span, trapezoid to trapezoid and triangle to triangle, and count every walked pixel, scissored and
   Z-failed ones too; drawn that way from the streams' registers, whole cases come out exact
   (rage2dvd-hardware.md, "Dithering"; pcipoke `tools/macrun_diffusion.py`). The restart is right only with
-  DITHER_INIT set, which is when 86Box restarted it before bb969a309. Not yet tried in 86Box itself. The
+  DITHER_INIT set, which is when 86Box restarted it before bb969a309. Tried in 86Box on 2026-12-22: exact, see "Where 86Box
+  stands". The
   notes from before that, for the record: 86Box's diffusion is the rule as first measured,
   but on the macrun triangles the card's levels don't follow it. In `combos/op0_f0_b0_fog0` (a
   plain Gouraud triangle, red falling 0.987 a pixel), the rule applied to 86Box's colour at each pixel
@@ -187,7 +242,8 @@ Left:
   ones); 169,74 is 86Box-only in every `fog` case; `multitex` and `multitex2` have the same nine pixels
   in every case (all of `multitex2`'s 774 / 240). At y 102 86Box draws a span from 199 to 251, so a
   later draw or kill decides that pixel; not followed further.
-- `tex` (202,018 over one level), `glblend` (273,594) and `geom` (121,342): not looked at again.
+- `tex` (202,018 over one level), `glblend` (273,594) and `geom` (121,342): explained 2026-12-22 (S/T steps, lighting, rounding, the carry; geom's and tex's
+  last ones are slips and the CL8 artefact).
 - **The PCI RAGE IIC**, where 86Box treats the IIC (`rage2c`) as the Rage II family except for the
   fields: it keeps 14-bit horizontal scissors on the IIC for Midway TouchMaster II, but a PCI IIC (4756h
   rev 0x7A) measures 13 bits and SC_LEFT_RIGHT 0x1FFF3FFF clips everything on it, scaler included; it
@@ -334,6 +390,21 @@ right span [lead, trail); DST_X_Y and DST_WIDTH_HEIGHT with X and width in the l
   fails 3 checks and `Mach64.3D` 18 more than with the card patch alone, all of them the tests named
   above. It doesn't model the DST_BRES_LNTH aliasing.
 
+## The front-end scaler (2026-12-22) [H] [86]
+
+By reading 86Box master 8c2fced (`mach64_scaler_draw` in `vid_ati_mach64_3d.c`); replayed since, see "Where 86Box stands". What the cards do is in
+[rage2dvd-hardware.md](rage2dvd-hardware.md), "The front-end scaler". It has the registers, the signed 21-bit starts, the repeated edge, the
+mirrored directions, the 4-bit weights and the order (down, then across) right. Different:
+
+| Behaviour                           | RAGE II+DVD and PCI RAGE IIC                                 | 86Box                                          |
+|-------------------------------------|--------------------------------------------------------------|------------------------------------------------|
+| Rounding of each filter step        | the two products cut to half units, then the sum rounded     | the exact sum rounded                          |
+| Alpha for the blender (TEX_MAP_AEN) | the next source pixel's, unfiltered                          | the filtered alpha                             |
+| Alpha mask while filtering          | the source pixel closest to the position                     | the source pixel at the position, rounded down |
+| Diffusion carry                     | runs on from row to row                                      | starts again at every row                      |
+| Increments of 16 and more           | part of a signed 21-bit remainder: stop now and then or wrap | 8 integer bits, as written                     |
+| SCALE_VACC afterwards               | the last row's fraction, plus 1.0 if it reached a new row    | the start plus height × increment              |
+
 ## 3D registers (2026-12-16) [H] [86]
 
 pcipoke's `rage2_3d_regs` suite (run 20261216-093741) read back 53 3D registers after pattern writes at
@@ -362,7 +433,7 @@ after); colour, alpha and Z stepping by rows × Y_INC + lead steps × X_INC, wra
 - The saturation matters wherever an interpolator runs past 255 inside a triangle (a bright Gouraud
   edge, or the set-up overshooting at a thin end): 86Box draws black there, the card full intensity.
   86Box's own comment calls any value with bit 24 set negative; on the card only the top of that
-  range is (0x1F8..0x1FF drew 0, 0x100..0x12C drew 255; the boundary between is unmeasured). Z is the
+  range is (0x1F8..0x1FF drew 0, 0x100..0x12C drew 255; the boundary is halfway, at 0x180, measured 2026-12-22). Z is the
   same story at 65536: the card writes 0xFFFF, 86Box 0. (run 20261216-094503, `rage2_3d_st.py`)
 - The S/T differences only show with the shading function, where S/T aren't used for anything: with
   texturing (the follow-up, one S/T register set at a time under six lead patterns) S and T walk exactly
@@ -454,20 +525,20 @@ pcipoke `rage2_tex.py` (eight runs, 20261216-143152 to -154900;
 [rage2dvd-hardware.md](rage2dvd-hardware.md), "Texturing: addressing, mip level, palette" and "Texturing:
 filtering and blending between levels").
 
-| What                             | Card                                                  | 86Box (ed0ff7fb6)                            |
-|----------------------------------|-------------------------------------------------------|----------------------------------------------|
-| S/T first-order increments       | without their low 5 bits, at every step               | in full                                      |
-| S/T second-order terms           | in full                                               | in full                                      |
-| Mip level L from (largest step)  | 9/8 × 2^(L − 1) texels                                | √2 × 2^(L − 1) (106/256 of the way)          |
-| Minifying from                   | a step of 1.0                                         | more than 1.0                                |
-| Bilinear fraction                | 3 bits (eighths)                                      | 8 bits                                       |
-| TEX_BLEND_FCN 2 alone, magnified | point sampled                                         | nothing drawn                                |
-| Alpha mask while filtering       | the point-sampling texel's alpha bit                  | bit 0 of the filtered alpha                  |
-| FCN 1 weight of level L + 1      | eighths of the octave: 32k − 16 (k ≥ 1), 0            | linear fraction of rho in the octave, 8 bits |
-| FCN 3                            | level floor(log2 step), alpha (256 − W) & 0xFF        | the other level by √2, alpha the distance    |
-| CL8 palette                      | the DAC (screen) palette, by DAC ports or TEX_PALETTE | its own store, from TEX_PALETTE only         |
-| CL8 without DAC_CNTL bit 11      | entry DAC_MASK AND V for every texel (V varies)       | indexed as usual                             |
-| Addressing, wrap, TEX_k_OFF      | as 86Box                                              | —                                            |
+| What                             | Card                                                  | 86Box (ed0ff7fb6)                             |
+|----------------------------------|-------------------------------------------------------|-----------------------------------------------|
+| S/T first-order increments       | without their low 5 bits, at every step               | in full                                       |
+| S/T second-order terms           | in full                                               | in full                                       |
+| Mip level L from (largest step)  | 9/8 × 2^(L − 1) texels                                | √2 × 2^(L − 1) (106/256 of the way)           |
+| Minifying from                   | a step of 1.0                                         | more than 1.0                                 |
+| Bilinear fraction                | 3 bits (eighths)                                      | 8 bits                                        |
+| TEX_BLEND_FCN 2 alone, magnified | nothing drawn (first noted as point sampled, wrongly) | nothing drawn (since bb969a309 point sampled) |
+| Alpha mask while filtering       | the point-sampling texel's alpha bit                  | bit 0 of the filtered alpha                   |
+| FCN 1 weight of level L + 1      | eighths of the octave: 32k − 16 (k ≥ 1), 0            | linear fraction of rho in the octave, 8 bits  |
+| FCN 3                            | level floor(log2 step), alpha (256 − W) & 0xFF        | the other level by √2, alpha the distance     |
+| CL8 palette                      | the DAC (screen) palette, by DAC ports or TEX_PALETTE | its own store, from TEX_PALETTE only          |
+| CL8 without DAC_CNTL bit 11      | entry DAC_MASK AND V for every texel (V varies)       | indexed as usual                              |
+| Addressing, wrap, TEX_k_OFF      | as 86Box                                              | —                                             |
 
 - The level rule moves the boundaries between levels down by about a fifth (from 1.414 to 1.125 of each
   power of two), which is what `tex/mip*` and `mipsweep` show as large colour differences on random
@@ -604,6 +675,9 @@ added and alpha 0, ARGB1555 and RGB565, 36,864 of 36,864 channel values by that 
 
 ## Doing this again
 
+- For everything but the macrun streams: pcipoke `tools/mach64_86box/` builds 86Box's engine as a program that takes register writes and gives back VRAM, and compares the
+  recorded suites with the cards. It also builds from a tree with `analysis-card-rules.patch` applied, which has a switch for every rule (`CARD=`).
+
 [rage2dvd-86box-scripts/](rage2dvd-86box-scripts/):
 
 - `analysis-hooks-3d.patch` adds three hooks to `vid_ati_mach64_3d.c`: per trapezoid, per span (y,
@@ -624,7 +698,7 @@ added and alpha 0, ARGB1555 and RGB565, 36,864 of 36,864 channel values by that 
   `-I src/include -I src/cpu -I src -lz -lm -lpthread`).
 - `86box-patches/mach64-macrun-tests.patch` is rebased on master a8b3f3d19 (2026-12-18): since bb969a309
   the 3D engine needs `video_6to8`, which the suite now defines. A full run on it: `git archive HEAD src
-  tests` into a scratch directory, `git apply` the patch, build as above, `./macrun --data
+  tests` into a scratch directory, `git apply` the patch (it still applies to d676a6aac), build as above, `./macrun --data
   RUN/macrun_86box.bin --out DIR` (41 s). The analysis hook patches are still on their old bases.
 
 Lessons:

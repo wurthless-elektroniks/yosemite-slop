@@ -1,4 +1,4 @@
-# RAGE IIC PCI on real hardware (pcipoke, 2026-12-17 to 2026-12-21)
+# RAGE IIC PCI on real hardware (pcipoke, 2026-12-17 to 2026-12-22)
 
 A PC RAGE IIC PCI card in the pcipoke rig, measured where it differs from the RAGE II+DVD in
 [rage2dvd-hardware.md](rage2dvd-hardware.md). Everything that file says holds for this card unless this
@@ -295,15 +295,22 @@ byte for byte (rage2dvd-hardware.md, "Dithering"). So does the lines suite (`rag
 pixels in all 441 images and the same registers after every line, apart from GUI_STAT 25:16
 (rage2dvd-hardware.md, "Lines and points"). The lighting and 16 bpp blending suites (`rage2_light.py`, `rage2_blend16.py`, run
 20261221-111621) draw the same byte for byte in 122 of 128 cases; the other six use source factor codes 6 and 7 (below), and each card
-follows its own rule there exactly. The macrun lines (run 20261218-082339) are exact here too.
+follows its own rule there exactly. The front-end scaler suite (`rage2_scaler.py`, run 20261222-092943) draws the same byte for byte
+in all 90 cases (rage2dvd-hardware.md, "The front-end scaler"), and so do colour compare, DP_MIX in 3D, colours, alpha and Z out of range, the
+lines' leftovers and the scaler's CL8 and YUV sources (`rage2_compare.py` and `rage2_odds.py`, runs 20261222-105853 and -110840, 170 cases; only
+the arbitrary entry of CL8 without DAC_CNTL bit 11 differs). The macrun lines (run 20261218-082339) are exact here too.
+
+The II+DVD's hang when registers are written during a 2D fill (rage2dvd-hardware.md, "Writing registers during a 2D fill can hang the II+DVD") doesn't happen on this card
+(rev 0x7A): 0 of 1,080 in run 20261222-121115. Earlier revisions, such as the iMac rev. A's, haven't been tested.
 
 ## Open
 
+Closed for now, 2026-12-22. What is open for both cards is in [rage2dvd-hardware.md](rage2dvd-hardware.md), "Open". This card only:
+
 - The card's own BIOS result (memory configuration, MCLK, HW_DEBUG) read back after a real POST, to
   confirm the bring-up's choice.
-- What makes the dither carry slip, and upsets a Z pixel, now and then. Seen in slivers, but spans of 1 to 16 pixels by themselves
-  don't slip on either card (pcipoke `rage2_dither_carry.py`, run 20261221-094135).
 - What the PLL registers from 0x10 on do, other than SCLK's 0x15–0x17, and what the GUI_STAT field reads mean.
 - HW_DEBUG bit 18 on other SDRAM boards (it looks like a memory-type setting, see above).
 - DAC_CNTL bit 14 (set after the bring-up here, clear on the II+DVD).
 - Whether ATI3DCIF.DLL passes source code 6 or 7 through on a RAGE II (where the two chips differ).
+- Whether the other RAGE IICs (0x3A and the AGP parts) behave like this one.
