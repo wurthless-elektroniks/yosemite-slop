@@ -12,7 +12,8 @@ missing **[M]**. ATI's software development guide **[S]** documents the packet
 formats, microcode loading and the ring and indirect buffers, but gives few
 register addresses or bit positions. The rest comes from drivers (X.Org/Linux
 r128 DRM, Mac OS 9 / Mac OS X, ATI's NT driver) and from what made them work
-**[D]/[A]**. Nothing here has been measured on a card yet.
+**[D]/[A]**. The PIO modes, the microcode store and starting the CCE have been
+measured on a card **[H]**. Bus mastering hasn't.
 
 The microengine turns packets into register-and-data pairs that it pushes into
 the same 64-entry command FIFO that PIO register writes use **[S]**. So a
@@ -31,21 +32,40 @@ via ATI's resource manager (`ATIResManager`, `ARM_*` calls, `ARMQSSubmitList`)
 
 | Register | Notes |
 |----------|-------|
-| `PM4_MICROCODE_ADDR` 0x7D4 | Write address (8 bits) |
-| `PM4_MICROCODE_RADDR` 0x7D8 | Read address |
-| `PM4_MICROCODE_DATAH` 0x7DC | High dword |
-| `PM4_MICROCODE_DATAL` 0x7E0 | Low dword; writing it advances the address |
+| `PM4_MICROCODE_ADDR` 0x7D4 | Address (8 bits), for reads and writes **[H]** |
+| `PM4_MICROCODE_RADDR` 0x7D8 | Write-only: sets the same address and fetches that word for reading **[H]** |
+| `PM4_MICROCODE_DATAH` 0x7DC | High dword, 5 bits stored (4:0) **[H]** |
+| `PM4_MICROCODE_DATAL` 0x7E0 | Low dword; reading or writing it advances the address **[H]** |
 
 The store is 256 words of 2 dwords. To load it: wait for the engine to go
 idle, write 0 to PM4_MICROCODE_ADDR, then write DATAH then DATAL for each
-word. The address only advances when DATAH is written first **[S]**. Reading
-DATAL also advances the read address **[D]**.
+word.
+
+On the card **[H]**:
+
+- There is one address for reading and writing. RADDR itself always reads 0.
+- A DATAH write is only held. A DATAL write stores the held high half with it and
+  advances the address, whether or not DATAH was written since the last one. The
+  guide says it only advances after a DATAH write **[S]**; that's wrong.
+- Reads are fetched ahead: after a RADDR write, DATAL returns that word even if
+  writes have moved the address since. Write RADDR before reading.
+- After power-up the store holds garbage. A GUI soft reset keeps it.
 
 An emulator can accept the microcode and interpret packets directly. The
 packet formats below are what ATI's microcode implements.
 
 `PM4_MICRO_CNTL` 0x7FC bit 30, FREERUN, starts the microengine **[D]**.
 Writing 0 stops it ("single-stepping mode") **[S]**.
+
+On the card **[H]**:
+
+- **FREERUN is already set after power-up** (the register read 0x400010A1). Mac
+  OS 9 relies on that: it never writes this register **[D]**.
+- PIO modes do need it. With it clear, packets wait in the FIFO with GUI_STAT
+  showing busy, and run as soon as it's set. The microengine takes the first two
+  dwords out of the FIFO even while stopped.
+- Bits 13:0 read back something that changes with what the microengine is doing:
+  0x3FFF whenever it was idle, 5 when stopped with packets waiting.
 
 ATI's sequences **[S]**:
 
@@ -58,6 +78,60 @@ ATI's sequences **[S]**:
 - **Switching between PIO drawing and the CCE** needs an empty command FIFO
   and GUI_STAT bit 31 clear first, or the chip can hang. So can a badly formed
   packet.
+
+### Which microcode drivers load **[D]**
+
+Compared word by word, allowing for moved branch targets and constants:
+
+| Driver                                | Image                                                            |
+|---------------------------------------|------------------------------------------------------------------|
+| Mac OS 9 (uploads captured in MAME)   | the Mac image                                                    |
+| Mac OS X 10.4 (ATIRage128.kext)       | the Mac image, identical                                         |
+| Linux r128 DRM (2.6.28)               | the Mac image's handlers, without packets 0x27, 0x30 and 0x31    |
+| Windows XP 6.13.3279 (ati2dvaa.dll)   | two copies of one program, chosen by chip family; see below      |
+
+Mac OS 9 loads it three times in a row while starting up and not again when 3D
+starts. XP's two copies differ only in where their constants and scratch words
+sit. Going by its family codes, every chip its INF lists gets the same copy.
+
+XP's program differs from the Mac image in these packets only:
+
+| Packet              | Mac, Linux                               | Windows XP                     |
+|---------------------|------------------------------------------|--------------------------------|
+| SMALL_TEXT (0x13)   | purges the pixel cache first             | doesn't                        |
+| HOSTDATA_BLT (0x14) | purges the pixel cache first             | doesn't                        |
+| 0x26                | no flush                                 | writes FLUSH_1 first           |
+| 0x28                | not handled (treated like NOP)           | FLUSH_7, then BITBLT           |
+| LOAD_PALETTE (0x2C) | streams the entries                      | writes FLUSH_1 after each one  |
+
+"Purges" is a call to the routine the PURGE packet (0x2D) uses, which writes
+PC_GUI_CTLSTAT = 0x100. Everything else in the packet table below, both 3D draws
+included, is the same code in all of them, so what one driver's traffic shows
+about those packets holds for the others. Other Windows versions haven't been
+checked.
+
+### Reading the microcode **[D]**
+
+Enough is understood to follow a handler. This was worked out from the images,
+not from documentation:
+
+- Words 4–12 are a table of start addresses for type 3 opcodes 0x10–0x33, one
+  byte each, lowest byte first.
+- In words that write a register, the low 10 bits of DATAL are its dword index
+  from 0x1000. So 0x3D65 writes 0x1594 (DST_X_Y).
+- DATAH is an operation code. 2 jumps to the address in DATAL's low byte, 0xC
+  calls it and 3 returns.
+
+Things the handlers show (all confirmed on the card since):
+
+- **BITBLT** works out the copy direction (DP_CNTL_XDIR_YDIR_YMAJOR), writes
+  DST_X_Y, SRC_X_Y and DST_WIDTH_HEIGHT, and loops, so X is in the high half and a
+  packet can carry several blits.
+- **TRANS_BITBLT** writes CLR_CMP_CNTL, CLR_CMP_CLR_SRC and CLR_CMP_CLR_DST, then
+  jumps into the BITBLT loop.
+- **LOAD_PALETTE** writes its first dword to 0x1A20 (the source datatype), then
+  MISC_3D_STATE_CNTL_REG = 0x100 (scaling) and 0x1968 = 0x1000, then streams the
+  rest to 0x196C.
 
 ## PM4_BUFFER_CNTL 0x704 **[D]**
 
@@ -82,7 +156,10 @@ Modes:
 | 8 | 64BM_64VCBM_64INDBM | 64 |
 | 15 | 64PIO_64VCPIO_64INDPIO | 64 |
 
-PIO modes are 1, 3, 5, 7 and 15. Bus-master ring modes are 2, 4, 6 and 8.
+PIO modes are 1, 3, 5, 7 and 15. Bus-master ring modes are 2, 4, 6 and 8. With
+nothing queued, PM4_STAT shows the depth in the table for every mode, and 192 in
+mode 0 **[H]**. Filling the FIFO in the PIO modes takes one entry per dword
+**[H]**.
 
 The CCE FIFO holds 192 dwords **[S]**. Modes 7, 8 and 15 split it into 64 for
 packets, 64 for vertex data and 64 for indirect buffers, and the guide says
@@ -96,12 +173,21 @@ and indirect buffers **[D]**.
 
 | Register | Notes |
 |----------|-------|
-| `PM4_STAT` 0x7B8 | Bits 11:0 = free primary FIFO entries. Bit 31 = busy **[D]** |
-| 0x740 (name unknown) | Mac OS 9's resource manager polls bits 7:0 (or 8:0) here for free PIO FIFO entries before each submission. It waits for at least 6, or for the size of what it's about to send. It writes 0 here when it resets the CCE **[D]** |
+| `PM4_STAT` 0x7B8 | Bits 11:0 = free primary FIFO entries. Bits 16, 17 and 31 are the same as in GUI_STAT (PM4 busy, microengine busy, GUI active) **[H]** |
+| 0x740 (name unknown) | Mac OS 9's resource manager polls bits 7:0 (or 8:0) here for free PIO FIFO entries before each submission. It waits for at least 6, or for the size of what it's about to send. It writes 0 here when it resets the CCE **[D]**. **On the card it isn't a free count** **[H]**, see below |
 
 Mac OS X waits for **at least 6 free entries in mode 7** before each
 submission. **If it never sees them, it silently drops the buffer** **[D]**.
 Whatever an emulator reports here must never read lower than that while idle.
+
+**0x740 on the card [H].** It ignores writes, reads 0 after power-up and 0x1B0
+after a soft reset, in every mode. It doesn't move while packets wait in the FIFO.
+Once they have run it reads something else that depends only on which packets went
+through since the reset (0x56D after one six-register burst, 0x293 after two). It
+may be a debug register. The Radeon has CP_CSQ_CNTL at this address, with the
+primary queue's count in bits 7:0, so the resource manager's check may be Radeon
+code that happens to pass on a Rage 128 **[A]**. It doesn't always: 0x305, seen
+after 23 bursts, has only 5 in bits 7:0.
 
 ## PIO FIFO window
 
@@ -110,10 +196,21 @@ Linux and Mac OS X alternate writes between `PM4_FIFO_DATA_EVEN` 0x1000 and
 dword count with a Type 2 packet so the last pair is complete **[S]**. The Mac OS 9 resource manager instead writes
 packets to **consecutive** addresses from 0x1000 (up to 0x1014 seen) **[D]**.
 
-The emulation takes any write in 0x1000–0x11FF as a FIFO write. The size is
-assumed, after the Radeon's 512-byte primary queue aperture at the same
-address **[A]**. The guide's memory map calls the whole of 0x1000–0x13FF "CCE
-FIFO direct access" **[S]**, without saying which addresses accept writes.
+On the card **[H]**:
+
+- **The window is 0x1000–0x12FF**, 192 dwords, in modes 7 and 15 (the others
+  weren't tried). Packets written at 0x1300 and up don't run. They don't take
+  primary FIFO entries, but leave the CCE busy until a soft reset, so 0x1300–0x13FF
+  probably leads to another queue. The guide's memory map calls all of
+  0x1000–0x13FF "CCE FIFO direct access" **[S]**.
+- **Address bit 2 has to match the dword's place in the stream**: even dwords to an
+  address ending in 0 or 8, odd ones to 4 or C. The rest of the address doesn't
+  matter. Written to the wrong half, a dword is counted, but the CCE reads whatever
+  that place held before.
+- An odd number of dwords is fine. A three-dword packet runs at once, without
+  padding, and the next one starts at an odd address.
+
+The emulation takes the same window but ignores address bit 2.
 
 Also see the BAR2 note in [pci-and-apertures.md](pci-and-apertures.md). On a
 Beige G3, Mac OS 9 writes the FIFO at BAR2+0x5000.
@@ -247,33 +344,36 @@ as 0x91 and so on), except NEXTCHAR (0x19), PLY_NEXTSCAN (0x1D), SET_SCISSORS
 Where the guide and the emulation disagree, the conflict is listed in
 [open-questions.md](open-questions.md).
 
-| Op   | Name                  | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-|------|-----------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 0x10 | NOP                   | Skips its payload **[S]**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| 0x11 | PAINT                 | After the header: pairs of (top << 16 \| left), (bottom << 16 \| right) **[S]**, **bottom-right exclusive** **[A]**. The guide gives each coordinate as 14-bit signed, with bits 15:14 copies of bit 13, and doesn't say whether the corner is drawn. 86Box reads it as exclusive from driver traffic **[8]**                                                                                                                                                                                                      |
-| 0x13 | SMALL_TEXT            | Glyphs of up to 255×255, for text **[S]**. Foreground colour, then the baseline origin (y << 16 \| x), then per glyph a geometry dword and its bitmap. Geometry: ΔX in 7:0 (step from the previous glyph's origin), ΔY in 15:8 (glyph top above the baseline), W in 23:16, H in 31:24. Both deltas are signed. The guide's table puts H in 31:25 but its sample code uses 31:24. The bitmap is ceil(W·H/32) dwords of rows packed with no padding, MSB first within each byte, bytes in memory order. Not emulated |
-| 0x12 | BITBLT                | Triples of (srcX << 16 \| srcY), (dstX << 16 \| dstY), (w << 16 \| h)                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| 0x14 | HOSTDATA_BLT          | Foreground and background colours (always present, ignored unless the source is mono), then for each bitmap: (y << 16 \| x), (h << 16 \| w), dword count, then the data **[S]**. A packet can carry several bitmaps. The guide's use for it is large text                                                                                                                                                                                                                                                          |
-| 0x15 | POLYLINE              | Points as (y << 16 \| x), i.e. DST_Y_X packing **[S]**. Each segment's last point is drawn by the next one. The final point is drawn only if DP_CNTL DST_LAST_PEL is set. Mac OS 9 sets it around each polyline **[D]**                                                                                                                                                                                                                                                                                            |
-| 0x16 | SCALING               | SCALE in the guide. Header, then an 11-dword scaler block (below). Mac OS 9 presents RAVE frames rendered at a lower resolution with CNTL_SCALING (0x96, 16 dwords) **[D]**                                                                                                                                                                                                                                                                                                                                        |
-| 0x17 | TRANS_SCALING         | Header, CLR_CMP_CNTL, CLR_CMP_CLR_SRC, CLR_CMP_CLR_DST, then the scaler block                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| 0x18 | POLYSCANLINES         | Emulation: per scanline, (span count << 16 \| y), then spans as (x_right << 16 \| x_left), **right edge exclusive** **[A]**, as read from ATI's NT driver. The guide **[S]** and 86Box **[8]** (from Windows 98 driver traffic) instead have an entry count, then per entry a span count, (height << 16 \| y) and the spans. See open questions                                                                                                                                                                    |
-| 0x19 | NEXT_CHAR             | No GMC. (y << 16 \| x), (h << 16 \| w), then the bitmap dwords, drawn with the state and colours already set **[S]**. 86Box uses it after a HOSTDATA_BLT or PAINT_MULTI that set the state up **[8]**. Not emulated                                                                                                                                                                                                                                                                                                |
-| 0x1A | PAINT_MULTI           | Pairs of (x << 16 \| y), (w << 16 \| h). Note the different packing from PAINT **[S]**                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| 0x1B | BITBLT_MULTI          | As BITBLT **[S]**, 14-bit fields. The guide labels the second dword the destination's "bottom-right corner"; drivers and both emulations treat it as the top-left. The microcode picks copy direction; the emulation picks the overlap-safe direction itself **[A]**                                                                                                                                                                                                                                               |
-| 0x1C | TRANS_BITBLT          | Header, CLR_CMP_CNTL, CLR_CMP_CLR_SRC, CLR_CMP_CLR_DST, then BITBLT triples **[A]**. The guide has one blit: source, destination and size as (y << 16 \| x) and (h << 16 \| w) **[S]**. 86Box finds the Windows drivers put X in the high half, as BITBLT does **[8]**. See open questions                                                                                                                                                                                                                         |
-| 0x1D | PLY_NEXTSCAN          | No GMC. (height << 16 \| y), then spans (end << 16 \| start), drawn with the current settings **[S]**                                                                                                                                                                                                                                                                                                                                                                                                              |
-| 0x1E | SET_SCISSORS          | (top << 16 \| left), then (bottom << 16 \| right) inclusive, 14-bit fields **[S]**                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| 0x1F | SET_MODE_24BPP        | One dword: 1 sets the microcode's 24 bpp flag, 0 clears it **[S]**. The NT driver closes each batch with value 1 **[D]**. What the flag changes isn't documented; the emulation ignores it                                                                                                                                                                                                                                                                                                                         |
-| 0x20 | 3D_SAVE_CONTEXT       | Ignored                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 0x21 | 3D_PLAY_CONTEXT       | Ignored                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 0x23 | 3D_RNDR_GEN_INDX_PRIM | Vertex buffer address (an offset into AGP space **[S]**), vertex count, VC_FORMAT, VC_CNTL, then indices (two 16-bit indices per dword, low half first, an odd count padded with 0) when walk = 1. With no indices the whole buffer is drawn **[S]**. See [3d-engine.md](3d-engine.md)                                                                                                                                                                                                                             |
-| 0x25 | 3D_RNDR_GEN_PRIM      | VC_FORMAT, VC_CNTL, then the vertices inline (walk = 3)                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 0x28 | ?                     | A vertex-buffer draw built by the Windows D3D driver. Not decoded                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| 0x2C | LOAD_PALETTE          | Emulation: the first dword is taken as the start index, then entries **[A]**. The guide **[S]**: a palette for 2D scaling, whose first dword is a size code (1 = 16 entries, 2 = 256), then the entries as ARGB8888. See open questions                                                                                                                                                                                                                                                                            |
-| 0x2D | PURGE                 | Purges the pixel cache **[S]**. Ignored                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 0x2E | NEXT_VERTEX_BUNDLE    | More indices for the previous 3D_RNDR_GEN_INDX_PRIM, drawn the same way **[S]**. Not emulated                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| 0x31 | ?                     | One dword (0, 0x40, 0x100 or 0x400) around flushes and DVD motion compensation. Ignored                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Op   | Name                  | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+|------|-----------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 0x10 | NOP                   | Skips its payload **[S]**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| 0x11 | PAINT                 | After the header: pairs of (top << 16 \| left), (bottom << 16 \| right) **[S]**, **bottom-right exclusive** **[H]**. Negative corners work; an empty or inverted rectangle draws nothing. Coordinates are at least 16-bit signed, not the 14 the guide asks for: a right edge of 0x7FFF fills to the scissor, as 86Box says Windows 95 relies on **[H]**                                                                                                                                                                                                                 |
+| 0x13 | SMALL_TEXT            | Glyphs of up to 255×255, for text **[S]**. Foreground colour, then the baseline origin (y << 16 \| x), then per glyph a geometry dword and its bitmap. Geometry: ΔX in 7:0 (step from the previous glyph's origin), ΔY in 15:8 (glyph top above the baseline), W in 23:16, H in 31:24. Both deltas are signed and H is 31:24, as in the guide's sample code (its table says 31:25) **[H]**. A 0×0 glyph only moves the origin **[H]**. The bitmap is ceil(W·H/32) dwords of rows packed with no padding, MSB first within each byte, bytes in memory order               |
+| 0x12 | BITBLT                | Triples of (srcX << 16 \| srcY), (dstX << 16 \| dstY), (w << 16 \| h), any number of them. Overlapping copies come out right in every direction **[H]**                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| 0x14 | HOSTDATA_BLT          | Foreground and background colours (always present, ignored unless the source is mono), then for each bitmap: (y << 16 \| x), (h << 16 \| w), dword count, then the data **[S]**. A packet can carry several bitmaps. The guide's use for it is large text. The count is honoured: extra data is dropped, and a bitmap short of data is finished from the engine's 8-dword buffer, as HOST_DATA_LAST does **[H]**                                                                                                                                                         |
+| 0x15 | POLYLINE              | Points as (y << 16 \| x), i.e. DST_Y_X packing **[S]**. Each segment is a line of max(dx, dy) pixels, without its end point, BRES_SIGN clear **[H]**. With DP_CNTL DST_LAST_PEL set, **every** segment draws its end point, so shared points are drawn twice, which shows with an XOR ROP **[H]**. Mac OS 9 sets it around each polyline **[D]**. A brush pattern starts at pointer 0 and runs on from segment to segment: the packet clears BRUSH_Y_X, so a header's origin is lost **[H]**                                                                             |
+| 0x16 | SCALING               | SCALE in the guide. Header, then an 11-dword scaler block (below). Mac OS 9 presents RAVE frames rendered at a lower resolution with CNTL_SCALING (0x96, 16 dwords) **[D]**                                                                                                                                                                                                                                                                                                                                                                                              |
+| 0x17 | TRANS_SCALING         | Header, CLR_CMP_CNTL, CLR_CMP_CLR_SRC, CLR_CMP_CLR_DST, then the scaler block                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 0x18 | POLYSCANLINES         | An entry count, then per entry a span count, (height << 16 \| y) and the spans as (x_end << 16 \| x_start), **end exclusive** **[H]**, as in the guide **[S]** and 86Box **[8]**. An entry may have no spans, and the packet may stop after its header to set up PLY_NEXTSCAN **[H]**                                                                                                                                                                                                                                                                                    |
+| 0x19 | NEXT_CHAR             | No GMC. (y << 16 \| x), (h << 16 \| w), then the bitmap dwords, drawn with the state and colours already set **[S]**. 86Box uses it after a HOSTDATA_BLT or PAINT_MULTI that set the state up **[8]**. Works after a HOSTDATA_BLT or PAINT_MULTI with only a header, laid out by the source type in that header **[H]**                                                                                                                                                                                                                                                  |
+| 0x1A | PAINT_MULTI           | Pairs of (x << 16 \| y), (w << 16 \| h). Note the different packing from PAINT **[S]**. Checked on the card with a solid brush: right and bottom exclusive **[H]**                                                                                                                                                                                                                                                                                                                                                                                                       |
+| 0x1B | BITBLT_MULTI          | As BITBLT **[S]**, **[H]**. The guide labels the second dword the destination's "bottom-right corner"; it is the top-left **[H]**. The microcode picks the copy direction                                                                                                                                                                                                                                                                                                                                                                                                |
+| 0x1C | TRANS_BITBLT          | Header, CLR_CMP_CNTL, CLR_CMP_CLR_SRC, CLR_CMP_CLR_DST, then BITBLT triples, any number of them **[H]**. The guide has one blit with X in the low halves **[S]**; that's wrong                                                                                                                                                                                                                                                                                                                                                                                           |
+| 0x1D | PLY_NEXTSCAN          | No GMC. (height << 16 \| y), then spans (end << 16 \| start), drawn with the current settings **[S]**, any number of them, end exclusive **[H]**                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| 0x1E | SET_SCISSORS          | (top << 16 \| left), then (bottom << 16 \| right) inclusive, 14-bit fields **[S]**, **[H]**                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| 0x1F | SET_MODE_24BPP        | One dword: nonzero sets the microcode's 24 bpp flag, 0 clears it **[S]**. The NT driver closes each batch with value 1 **[D]**. While it's set, X in scissors is turned into byte columns, left × 3 and right × 3 + 2, both in SET_SCISSORS and in packet headers **[H]** (first read from the microcode by 86Box)                                                                                                                                                                                                                                                       |
+| 0x20 | 3D_SAVE_CONTEXT       | Ignored                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| 0x21 | 3D_PLAY_CONTEXT       | Ignored                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| 0x23 | 3D_RNDR_GEN_INDX_PRIM | Vertex buffer address (an offset into AGP space **[S]**), vertex count, VC_FORMAT, VC_CNTL, then indices (two 16-bit indices per dword, low half first, an odd count padded with 0) when walk = 1. With no indices the whole buffer is drawn **[S]**. See [3d-engine.md](3d-engine.md)                                                                                                                                                                                                                                                                                   |
+| 0x25 | 3D_RNDR_GEN_PRIM      | VC_FORMAT, VC_CNTL, then the vertices inline (walk = 3). Works in every PIO mode **[H]**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| 0x26 | ?                     | Writes its payload out in a loop. Not decoded. XP's microcode writes FLUSH_1 first **[D]**                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 0x27 | ?                     | Writes FLUSH_7 and WAIT_UNTIL, then more state. Not decoded. Not in Linux's microcode **[D]**                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 0x28 | ?                     | Only in Windows XP's microcode: writes FLUSH_7, then works exactly as BITBLT, header included **[H]**. With the Mac image it does nothing **[H]**                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| 0x2C | LOAD_PALETTE          | A source datatype (1 = 4 bpp, 2 = 8 bpp), then the entries as ARGB8888, from entry 0 **[H]**. The guide calls the first dword a size code **[S]**. The palette keeps them as **RGB565** (top bits), because the microcode writes 0x1000 to 0x1968 **[H]**.                                                                                                                                                                                                                                                                                                               |
+| 0x2D | PURGE                 | Purges the pixel cache **[S]**. Ignored                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| 0x2E | NEXT_VERTEX_BUNDLE    | More indices for the previous 3D_RNDR_GEN_INDX_PRIM, drawn the same way **[S]**. Not emulated                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 0x30 | ?                     | Writes the IDCT registers (0x1F80–0x1FBC). Not in Linux's microcode **[D]**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| 0x31 | ?                     | One dword (0, 0x40, 0x100 or 0x400) around flushes and DVD motion compensation. Writes the IDCT registers; not in Linux's microcode **[D]**. Ignored                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 Mac OS 9's packet set, from the RAVE engine **[D]**:
 
@@ -285,47 +385,48 @@ Mac OS 9's packet set, from the RAVE engine **[D]**:
 ### The CNTL_ header
 
 The `CNTL_` forms start with GUI master control and the state it selects, in
-this order **[A]** (consistent with NT and Mac OS 9 output, and with the
-guide's SETTINGS field **[S]**):
+this order **[H]** (checked with the Mac and Windows XP microcode; one routine in
+the microcode reads it for every packet):
 
 1. GMC (DP_GUI_MASTER_CNTL).
-2. SRC_PITCH_OFFSET, if GMC bit 0 is set and the op has a source.
+2. SRC_PITCH_OFFSET, if GMC bit 0 is set, whether or not the op has a source.
 3. DST_PITCH_OFFSET, if GMC bit 1 is set.
-4. SRC_SC_BOTTOM_RIGHT, if GMC bit 2 is set and the op has a source.
+4. SRC_SC_BOTTOM_RIGHT, if GMC bit 2 is set, likewise.
 5. SC_TOP_LEFT then SC_BOTTOM_RIGHT, if GMC bit 3 is set.
 6. Brush, by GMC brush type:
    - mono FG/BG: background colour, foreground colour, then the pattern;
    - mono FG/LA: foreground colour only, then the pattern;
    - pattern size: 2 dwords for 8×8, 1 for 1×8 and 32×1, 32 for 32×32;
-   - 8×8 colour: 16 × bytes-per-pixel dwords;
-   - 1×8 colour: 2 × bytes-per-pixel dwords;
+   - 8×8 colour: 16, 32, 64 or 64 dwords at 8, 16, 24 or 32 bpp;
+   - 8×1 and 1×8 colour: 2, 4, 16 or 16 dwords at 8, 16, 24 or 32 bpp;
    - solid: one colour;
    - none: nothing.
 7. BRUSH_Y_X, if GMC bit 31 is set.
-8. DP_SRC_FRGD_CLR then DP_SRC_BKGD_CLR, for ops whose source is mono (blits
+8. **[A]** DP_SRC_FRGD_CLR then DP_SRC_BKGD_CLR, for ops whose source is mono (blits
    with SRC_DATATYPE ≠ 3, and HOSTDATA_BLT).
 
 ATI's NT driver sends CNTL_BITBLT with all four GMC bits 0–3 set, in 9
 dwords. The Mac drivers set the destination-clip bit on CNTL_HOSTDATA_BLT
 **[D]**.
 
-The guide **[S]** differs from this list in three places:
+The brush sizes above are all measured **[H]** (the mono types 2–7 take one dword).
+The 8×1 and 1×8 colour brushes take 16 dwords at 24 and 32 bpp, twice what they need:
+at 32 bpp only the first 8 are used (seen with 1×8). A packet that sends 8 loses its
+first rectangles to the brush.
 
-- It puts no "if the op has a source" condition on items 2 and 4: every
-  packet carries the dwords its GMC bits 0–3 ask for. 86Box parses them that
-  way for every packet **[8]**.
+The guide **[S]** differs from this list in two places:
+
 - Its brush sizes: types 0/1 send two pattern dwords, 2–7 one, 8/9 32, 10
   16 × bytes per pixel, 11/12 2 × bytes per pixel, 13 one colour and 15
   nothing. Mono types send the background colour first, and only the FG/BG
   types send it. For 24 bpp it says both "3 bytes" and "still 4 bytes" per
-  pixel.
+  pixel; 4 is right. Its 11/12 size is wrong at 24 and 32 bpp.
 - The source colours (item 8) are part of each packet's own data in the
   guide: HOSTDATA_BLT always carries both, SMALL_TEXT only the foreground.
   It has no mono source for BITBLT_MULTI.
 
-The 8×8 mono brush layout (BG+FG for FG_BG, FG only for FG_LA) was read
-directly from Mac OS 9 paint packets **[D]**. The other mono sizes are assumed
-to match.
+The mono brush layout (BG+FG for FG_BG, FG only for FG_LA) was first read from Mac
+OS 9 paint packets **[D]** and holds for every mono size **[H]**.
 
 ### Scaler block (SCALING / TRANS_SCALING) **[8]/[S]**
 
@@ -333,13 +434,13 @@ Eleven dwords, after 86Box, with the guide's descriptions:
 
 | #   | Contents                                                                                                                                                                                                    |
 |-----|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 0   | MISC_3D_STATE_CNTL_REG. SCALE_3D_FN = 1 scales. Bit 10 replicates pixels instead of filtering. Bits 23:16 are the blend functions                                                                           |
+| 0   | MISC_3D_STATE_CNTL_REG. SCALE_3D_FN = 1 scales. Bit 10 replicates pixels instead of filtering; it works, but reads back 0 **[H]**. Bits 23:16 are the blend functions                                       |
 | 1   | TEX_CNTL_C. Bit 7 fog, 8 dither, 9 alpha blending, 10 alpha test **[S]**                                                                                                                                    |
 | 2   | PRIMARY_TEXTURE_COMBINE_CNTL **[S]** (the emulation ignores it)                                                                                                                                             |
 | 3   | Source datatype (texture format codes) in 3:0, palette select in 7:4 **[S]**                                                                                                                                |
 | 4   | Source offset in 25:0, tiling mode in 31:30 (0 linear, 1 tiled by the application, 2/3 tiled surface) **[S]**                                                                                               |
 | 5   | Source pitch, in units of 8 pixels, in bits 8:0. Bits 20:17 pick which TEX_n_OFFSET (0–10) or SEC_TEX_n_OFFSET (11–15) supplies the source and should be 0. Bits 31:30 multiply the pitch by 2 or 4 **[S]** |
-| 6   | 86Box: source start in **half pixels**, Y in 29:16, X in 13:0. The guide: reserved, write 0. See open questions                                                                                             |
+| 6   | Source start in **half pixels**, Y in 29:16, X in 13:0 **[8]**, **[H]**. The microcode writes it to 0x19D8, which reads back 0. The guide: reserved, write 0                                                |
 | 7   | X increment, 4.12, in bits 19:4                                                                                                                                                                             |
 | 8   | Y increment, 4.12, in bits 19:4                                                                                                                                                                             |
 | 9   | (dst_x << 16) \| dst_y, 14-bit signed                                                                                                                                                                       |
@@ -350,6 +451,20 @@ colours in front of these eleven **[S]**.
 
 The destination, clipping, ROP, colour compare and write mask come from the
 GMC header, as for a blit.
+
+On the card **[H]**, with 32 bpp source and destination:
+
+- Alpha comes out as 0xFF, even in a 1:1 copy.
+- Replicating takes the texel at (start × ½ + i × increment), rounded down.
+- Filtering weighs the four texels and rounds once at the end (checked at ×2 only).
+- TRANS_SCALING compares the key after alpha is replaced, so the key needs alpha 0xFF.
+  It also **compares the wrong pixel**: whether pixel X is drawn depends on the colour of
+  pixel X ^ 1, the other one of its aligned pair on the destination. If that's left of
+  the rectangle, the row before supplies it. Only seen at 1:1 and 32 bpp; TRANS_BITBLT
+  compares the right pixel.
+- 8 bpp sources work with a palette from LOAD_PALETTE. 4 bpp ones (datatype 1) aren't
+  packed: each texel takes a byte, and its low nibble is the index. The pitch counts
+  bytes to match.
 
 The Mac OS 9 driver leaves the colour compare enabled after a TRANS_BITBLT, so
 a following SCALING inherits it **[D]**.

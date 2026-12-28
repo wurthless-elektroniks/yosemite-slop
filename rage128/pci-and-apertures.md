@@ -271,14 +271,13 @@ Tiling is selected per surface:
   `DEFAULT_PITCH` bit 16 **[H]** (see [2d-engine.md](2d-engine.md));
 - `DST_PITCH_OFFSET_C` bit 31 (3D colour) **[M]**;
 - `Z_PITCH_C` bit 16 (Z) **[M]**;
-- texture offset bits 31:30 **[8]**;
+- texture offset bit 31 **[H]** (30 alone is another layout, see [3d-engine.md](3d-engine.md));
 - `CRTC_OFFSET_CNTL` TILE_EN (scanout, not emulated).
 
-**Not checked:** the 3D colour and Z buffers, textures and scanout. They presumably share the layout (the swap looks like the memory
-controller's), but nothing has drawn them on a card yet. The emulation
-still uses the plain row-by-row layout everywhere, for pitches that are
-multiples of 64 only, which keeps 2D, windows and 3D consistent with each
-other but not with the card's raw memory.
+**3D uses the same layout** for Z buffers (16-bit, pitches of 1024 and 1280 bytes)
+and textures (8, 16 and 32 bpp, 64 to 1024 bytes wide, on 1 KiB boundaries and off them) **[H]**.
+Colour buffers and scanout aren't checked. The emulation does the same everywhere, for pitches
+that are multiples of 64.
 
 ## VGA
 

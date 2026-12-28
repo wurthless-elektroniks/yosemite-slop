@@ -41,7 +41,7 @@ requests. It shouldn't be treated as a blank.
 | Register | Fields |
 |----------|--------|
 | `CRTC_H_TOTAL_DISP` 0x200 | H_TOTAL (8:0) and H_DISP (23:16), both in 8-pixel characters, minus 1 |
-| `CRTC_H_SYNC_STRT_WID` 0x204 | |
+| `CRTC_H_SYNC_STRT_WID` 0x204 | Start in 11:0, in pixels: where the sync starts, less 8, plus 18 at 8 bpp, 9 at 15 and 16, 6 at 24 and 5 at 32 (X.Org r128). Apple's firmware, Mac OS 9 and Mac OS X do the same. With 8 bpp's value at 15 bpp the picture is too far left and loses its left edge **[H]**. Width in 21:16, in 8 pixels; bit 23: active low |
 | `CRTC_V_TOTAL_DISP` 0x208 | V_TOTAL (10:0) and V_DISP (26:16), in lines, minus 1 |
 | `CRTC_V_SYNC_STRT_WID` 0x20C | |
 | `CRTC_PITCH` 0x22C | Pitch in units of 8 pixels **[M]** |
@@ -60,10 +60,17 @@ the palette has to be loaded with a ramp **[D]**.
 
 ### Page flipping
 
-The manual says OFFSET_FLIP_CNTL **0 = flip at vertical blank, 1 = flip at any
-horizontal blank** **[M]**. The emulation has it the other way round: bit set
-latches the new CRTC_OFFSET at vblank, bit clear takes it immediately. That's
-a known contradiction, to be fixed or confirmed on hardware.
+OFFSET_FLIP_CNTL **0 = flip at vertical blank, 1 = flip at any horizontal
+blank** **[M]**. The card does that **[H]**, going by when CRTC_OFFSET bit 30 (flip
+pending) clears:
+
+- Clear: during the frame's **last line** (counter = V_TOTAL, 524 at 640×480), not when
+  vertical blank starts.
+- Set: within a line of the write.
+- With OFFSET_LOCK (bit 31) set, never, until it's written clear.
+- Writing the offset it already has is a flip too, and pends just as long.
+
+The emulation does the same, but nothing tried on it so far flips pages.
 
 Drivers do flips through the CCE: `WAIT_UNTIL`, `CRTC_GUI_TRIG_VLINE`,
 `CRTC_OFFSET(_CNTL)`, `DST_OFFSET`. CRTC2 versions have bit 31 set in the
@@ -77,13 +84,21 @@ WAIT_UNTIL value **[D]**.
 | 26:16 | END |
 | 31 | Read: raster is in range |
 
+Both ends are inclusive. The card doesn't compare the line with both: it **enters**
+the window when the raster reaches START and **leaves** it after END **[H]**. So:
+
+- A window set around the current line isn't entered until the next frame.
+- One moved away while the raster is inside stays "in range" until its new END has
+  passed. If the raster never gets there (END above V_TOTAL), it stays in range for good.
+- START above END wraps around the end of the frame.
+
 ### Line counter and status
 
 | Register | Notes |
 |----------|-------|
 | `CRTC_VLINE_CRNT_VLINE` 0x210 | Bits 10:0 are the line that raises the VLINE interrupt (written). Bits 26:16 read the current line **[D]** |
-| `CRTC_CRNT_FRAME` 0x214 | 21-bit frame counter **[D]** |
-| `CRTC_STATUS` 0x5C | Bit 0 = in vblank now. Bit 1 = VBLANK_SAVE, sticky, write 1 to clear **[D]** |
+| `CRTC_CRNT_FRAME` 0x214 | 21-bit frame counter **[D]**. Counts during the last line (V_TOTAL) **[H]** |
+| `CRTC_STATUS` 0x5C | Bit 0 = in vblank now, from late in the last visible line (V_DISP) to the end of the frame **[H]**. Bit 1 = VBLANK_SAVE, sticky, write 1 to clear **[D]** |
 | `SNAPSHOT_VH_COUNTS` 0x240, `SNAPSHOT_F_COUNT` 0x244 | |
 
 ## Pixel clock (PLL) **[M]**

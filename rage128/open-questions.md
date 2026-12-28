@@ -10,35 +10,6 @@ in an x86 test rig (pcipoke); the ones it has settled are at the end.
 Numbers are kept from earlier versions so references stay valid; settled items
 have moved to the end.
 
-### 2. OFFSET_FLIP_CNTL polarity
-
-- **Manual [M]:** CRTC_OFFSET_CNTL bit 16 = 0 flips at vblank, 1 flips at any
-  hblank.
-- **Emulation [A]:** bit set waits for vblank, clear is immediate.
-
-**Test:** write CRTC_OFFSET mid-frame with the bit clear, then set. Watch
-GUI_TRIG_OFFSET (CRTC_OFFSET bit 30, "flip pending") and the picture.
-
-### 4. BRUSH_Y_X layout for the 3D stipple
-
-- **Real card [H]:** 2D patterns take X from bits 4:0 and Y from bits 12:8,
-  and ignore bits 20:16 (see [2d-engine.md](2d-engine.md)).
-- **Driver [D]:** Mac OS 9's RAVE engine writes the polygon stipple origin
-  with Y in bits 20:16, and the emulation reads it there for 3D.
-
-- **Guide [S]:** bits 20:16 are the starting BRUSH_X pointer for *lines*,
-  reloaded at the end of each line (from BRUSH_X, or from the running pointer
-  with POLY_LINE set). It says nothing about the 3D stipple.
-
-Either the 3D stipple reads the origin differently from 2D, or Mac OS 9's Y
-offset has no effect on hardware. The guide's reading suggests the second.
-Probe 1e settled the 2D side **[H]**: on lines 20:16 is the pattern pointer,
-as the guide says (see [2d-engine.md](2d-engine.md)), and lines take the
-row from BRUSH_Y in 12:8. The 3D stipple is still open. **Test:** a stippled triangle with a
-nonzero Y origin in bits 20:16, then in bits 12:8, read back. The stipple bit
-order (see [3d-engine.md](3d-engine.md)) can be checked in the same run. In
-2D, the bit order applies per byte for the 32-pixel brushes.
-
 ### 5. PLL VCO range
 
 - The manual gives 125–250 MHz.
@@ -58,7 +29,8 @@ revisions 2 and 3.
 
 One emulation comment says Mac OS 9 writes SETUP_CNTL = 0. Another says it
 sets TEXTURE_ST_DIRECT (bit 9). Re-check the RAVE engine's context emit
-before relying on either.
+before relying on either. Both may be true: it writes 0 to SETUP_CNTL_PM4, which
+is the same register **[H]**, and SETUP_CNTL later on.
 
 ### 10. Z_PITCH_C bit 0
 
@@ -77,131 +49,16 @@ later ATI parts); the emulation always returns 0, so the firmware sees no
 monitor there. **Test:** the same sequence on a card with and without a
 monitor attached.
 
-### 13. POLYSCANLINES (0x18) payload
-
-- **Emulation [A]**, read from ATI's NT driver: per scanline (span count << 16
-  | y), then spans.
-- **Guide [S]** and **86Box [8]** (from Windows 98 driver traffic): an entry
-  count, then per entry a span count, (height << 16 | y) and the spans.
-- Neither says whether a span's end is drawn. 86Box excludes it, from a
-  window frame drawn with nested spans.
-
-**Test:** step 2b, sending both layouts through the CCE with the Mac
-microcode. Then recheck the NT driver capture: it may fit the guide's layout
-with a count of 1.
-
-### 14. TRANS_BITBLT (0x1C) payload
-
-- **Emulation [A]:** CLR_CMP_CNTL, the two reference colours, then any number
-  of BITBLT triples.
-- **Guide [S]:** the same three dwords, then **one** blit, with X in the low
-  half of the positions.
-- **86Box [8]:** one blit, but the Windows drivers put X in the high half, as
-  BITBLT does.
-
-**Test:** step 2b, one packet with two blits and X/Y values that tell the
-packings apart.
-
-### 15. LOAD_PALETTE (0x2C) payload
-
-- **Emulation [A]:** the first dword is the start index.
-- **Guide [S]:** the first dword is a size code (1 = 16 entries, 2 = 256), for
-  2D scaling.
-
-Mac OS 9 loads texture palettes through 0x1968/0x196C instead, so no Mac
-driver output decides it. **Test:** step 2b, load a palette both ways and read
-it back through a palettised scale or texture.
-
-### 16. Scaler block dword 6
-
-- **86Box [8]:** the source start, in half pixels (Y in 29:16, X in 13:0).
-- **Guide [S]:** reserved, write 0.
-
-**Test:** a SCALING packet with a nonzero dword 6. Mac OS 9's CNTL_SCALING
-output shows what it sends there.
-
-### 17. Which CNTL_ header fields a packet carries
-
-- **Emulation [A]:** the source pitch/offset and source scissor dwords are
-  present only for packets with a source.
-- **Guide [S]** and **86Box [8]:** every packet carries the dwords its GMC
-  bits 0–3 ask for.
-
-**Test:** step 2b, a CNTL_PAINT_MULTI with GMC bits 0 and 2 set.
-
-### 19. Alpha test encoding
-
-- **86Box [8]** and the guide's 3D chapter **[S]:** 0 never, 1 <, 2 <=,
-  3 ==, 4 >=, 5 >, 6 !=, 7 always.
-- The guide's packet appendix **[S]:** 0 never, 1 <, 2 ==, 3 <=, 4 >,
-  5 !=, 6 always.
-
-The emulation uses the first table. **Test:** 3D probes, every function against a few reference values.
-
-### 20. MIN_BLEND 4
-
-- **86Box [8]:** nearest, blended between levels.
-- **Guide [S]:** "1×1 filtering".
-
-**Test:** 3D probes, a mipmapped texture with flat-colour levels.
-
-### 21. Texture combiner details
-
-- Function 13: **86Box [8]** *f*·(1 − texture α) + *x*; **guide [S]**
-  *f* + *x*·texture α.
-- The secondary unit's input: **86Box [8]** uses the primary unit's output
-  for INPUT_FACTOR 4 and 8 alike; the **guide [S]** has 4 as the interpolated
-  colour and 8 as the previous stage's (and likewise 5/9 and alpha 2/4).
-- COLOR_FACTOR 0, 1 and 8: in 86Box **[8]**, reserved in the guide **[S]**.
-
-**Test:** 3D probes, single textured triangles with known texel, vertex and
-constant colours.
-
-### 22. Z_PIX_WIDTH 2
-
-- **86Box [8]:** 32 bits holding 24-bit Z in the upper three bytes.
-- **Guide [S]:** a 32-bit Z buffer.
-
-**Test:** 3D probes, draw with Z_PIX_WIDTH 2 and read the Z buffer back.
-
-### 23. Table fog: power-on contents, readback, Z to index
-
-The driver uploads the table (see "Table fog" in
-[3d-engine.md](3d-engine.md)); the open part is what the chip does with it.
-
-- ~~**Power-on contents and readback.**~~ Settled on the card (see "Table
-  fog" in [3d-engine.md](3d-engine.md)): the table reads back through
-  FOG_TABLE_DATA, reads don't move the index, SCALE_3D_FN = 0 blocks writes
-  (and garbles reads), and the power-on contents look like uninitialised RAM.
-  86Box fills the table with 0xFF at reset and has no read path **[8]**,
-  harmless since drivers load all 256 entries first. A PCI reset leaves the
-  table alone; a cold power-up gives nearly but not exactly the same
-  garbage each time (SRAM power-up state), so the contents are undefined.
-- **Z to index.** The guide only says the interpolated Z indexes the table
-  **[S]**. 86Box takes Z × 255 (Z clamped to 0–1.0), so 1.0 lands exactly on
-  entry 255, and blends neighbouring entries by the fraction **[8]/[A]**. A
-  plain lookup on the top 8 bits of Z (Z × 256), with no blend, is just as
-  plausible. Also open: whether the Z is taken before or after it is
-  quantised to the Z buffer's depth, and whether it is clamped.
-
-**Test:** the readback part is done (pcipoke `rage128_3d_fog.py`). With
-the 3D probes: a Z ramp across a
-flat-shaded triangle over a table with a few sharp steps, fog colour
-black and the pixel white, read back per pixel. Step positions give the
-index mapping; ramps or hard edges between them settle blend vs lookup.
-
 ## Assumptions with no source beyond "the drivers work"
 
 **PCI, bus mastering and the CCE**
 
 - AGP_APER_OFFSET as an offset into the host AGP aperture, with the card's
   GART window fixed at 32 MiB.
-- The PIO FIFO window as 0x1000–0x11FF. The guide calls all of
-  0x1000–0x13FF "CCE FIFO direct access" **[S]**.
-- 0x0740 reporting free FIFO entries in its low byte.
-- PM4_STAT free count (64 in mode 7?). The guide gives the FIFO split per
-  mode (192 dwords, 64 each for packets, vertices and indirect buffers in
-  modes 7, 8 and 15) **[S]**, but not what PM4_STAT reports.
+- 0x0740 reporting free FIFO entries in its low byte. It doesn't on the card
+  **[H]**, but Mac OS 9 checks it before each submission, so an emulator has to keep
+  that check passing. What the register really is isn't known.
+- What 0x1300–0x13FF leads to in the PIO modes.
 - GUI DMA register names (BM_QUEUE_STATUS 0x0A10, table at 0x0A50) and the
   copy direction for command values other than 0x28xxxxxx. The guide
   documents a system-to-VRAM transfer through BM_SYSTEM_TABLE, with a
@@ -217,60 +74,28 @@ index mapping; ramps or hard edges between them settle blend vs lookup.
 
 **2D engine**
 
-- The CNTL packet brush operands are now in the guide **[S]** (one colour for
-  FG_LA mono brushes, a BRUSH_Y_X dword when GMC bit 31 is set), apart from
-  its contradiction over 24 bpp colour brushes (through the registers they
-  take 4 bytes a brush pixel **[H]**). Not yet run on the card.
-- PAINT's bottom-right corner being excluded. The two-corner form, and
-  PAINT_MULTI's position and size, are in the guide **[S]**.
-- The TRANS_BITBLT and POLYSCANLINES payloads: see contradictions 13 and 14.
-- DP_CNTL DST_LAST_PEL deciding whether a CCE POLYLINE's final point is
-  drawn (it does for register lines **[H]**). The point packing is in the
-  guide **[S]**. The emulation's CCE POLYLINE uses its own Bresenham and
-  starts its pattern at BRUSH_Y_X 20:16 like a register line; neither is
-  checked for the packet.
-- Copy direction for CCE BITBLT_MULTI. The microcode chooses on hardware.
-- How a CCE HOSTDATA_BLT packet with fewer data dwords than its rectangle
-  needs ends: like HOST_DATA_LAST (finished from the 8-dword buffer) or not.
-  The guide's layout gives every bitmap its own dword count **[S]**.
 - SCALE_PITCH units, 0x1A20 as the scaler source format, and blending only
   when MISC_3D_STATE_CNTL_REG sets a blend function.
 
-- 2D writes not reaching the 3D context copies 0x1C80–0x1C8C. The copies are
-  write-only, so a 3D draw has to tell.
 - Where Z_EN and STENCIL_EN are, which GMC bit 27 clear should also clear
   per the manual.
 
 **3D engine**
 
-- Float colour components in vertex formats as 0.0–1.0.
-- The texture level layout (from 86Box).
-- CI4 nibble order.
-- 0x1968 taking the palette entry number in its low byte. Mac OS 9 writes
-  0x2000 there.
-- The LOAD_PALETTE payload layout: see contradiction 15.
-- The polygon stipple bit and row order.
 - The TEX_CNTL_C bit 13 name. Its effect is confirmed on hardware.
-- Sample position (pixel centre), the fill rule (top-left) and LOD
-  computation.
-- The setup engine's subpixel precision. Snapping positions to 1/16 pixel
-  made no difference to anything tested, so the emulation uses full float
-  positions.
+- That the secondary unit's MAG_BLEND 2 is linear (from 86Box).
 
 ## Not emulated at all
 
 These are worth characterising on hardware if anyone has the time.
 
+- How long 2D drawing takes. 3D is measured (see "Timing" in [3d-engine.md](3d-engine.md)).
 - Tiled scanout (CRTC_OFFSET_CNTL TILE_EN).
-- The card's tile layout (2D and SURFACE windows, measured: the tile-row
-  swap in [pci-and-apertures.md](pci-and-apertures.md)), DST_PITCH bits
-  18:17 (the destination pitch multiplier), SURF_TRANSLATION_DIS and
-  MM_DATA going through the windows. The emulation keeps the plain
-  row-by-row layout for 2D, windows and 3D alike until 3D tiling has been
-  checked on a card, since anything mixing them has to agree.
+- DST_PITCH bits 18:17 (the destination pitch multiplier), SURF_TRANSLATION_DIS and
+  MM_DATA going through the SURFACE windows, tiles with a pitch that isn't a multiple of 64
+  bytes, and the texture layout of offset bit 30 alone.
 - CRTC2, and LVDS/TMDS panel scaling.
-- Dithering (the guide describes an error-diffusion and a table mode
-  **[S]**), table fog (contradiction 23), LOD bias, VQ/S3TC textures (datatype 0).
+- VQ textures (datatype 0). No known driver uses them, so not worth working on. The GL has no S3TC.
 - The direct (non-CCE) setup engine. The Windows NT GDI GradientFill path
   programs RED_X_INC … ALPHA_START (0x1A40–0x1A6C). In ATI's XP driver
   6.13.10.5004 it is one 9-register burst from 0x1A40, after SCALE_3D_CNTL
@@ -279,9 +104,6 @@ These are worth characterising on hardware if anyone has the time.
   it as a 2D rectangle taking its colour from the 3D pipe **[8]**, which fits.
   Mac OS X's GL bundle also writes 0x1A40–0x1A60 and 0x1A88–0x1A90 in
   3-register bursts, purpose unknown **[D]**.
-- Small-text GUI primitives and the NEXT_CHAR packet. The guide documents
-  the SMALL_TEXT (0x93) and NEXT_CHAR (0x19) packet layouts **[S]**; 86Box
-  implements both **[8]**.
 - Trapezoids. No known driver uses them, so the emulation doesn't need
   them. The basic walk is measured (see [2d-engine.md](2d-engine.md)); still
   open: sub-pixel starts with non-zero error terms, BRES_SIGN on left-going
@@ -289,9 +111,6 @@ These are worth characterising on hardware if anyone has the time.
   second trapezoid continuing the first left its registers one row short.
   The walker is probably what the setup engine rasterises triangles with,
   so the rest belongs with the 3D engine.
-- The microcode's 24 bpp flag (SET_MODE_24BPP, 0x1F) **[S]**.
-- Table fog (contradiction 23), and the texture-lighting stage (TEX_LIGHT_FN / ALPHA_LIGHT_FN)
-  **[S]**.
 - 2D brush codes 14 and 15 used directly. The card draws an odd mix of two
   brush formats (see [2d-engine.md](2d-engine.md)). Nothing is known to use it.
 - The defects of mono expansion from memory: the first 16-byte block of a
@@ -307,9 +126,11 @@ These are worth characterising on hardware if anyone has the time.
   starting ERR, a positive DEC, all three zero). Measured, no rule found.
 - Scaler blocks: source tiling, the source start phase when filtering, YUV
   sources.
-- WAIT_UNTIL actually stalling.
+- WAIT_UNTIL's waits for bus master channels and the overlay (bits 4–9 and 11, see
+  [2d-engine.md](2d-engine.md)).
 - The DVD sub-picture and motion compensation / IDCT blocks.
-- The 3D register write protection while SCALE_3D_FN = 0.
+- The write protection while SCALE_3D_FN = 0 (SOLID_COLOR, WINDOW_XY_OFFSET and the fog
+  table).
 - Registers 0x07A4 (bit 3 set by Mac OS 9 on families 0x510/0x512/0x520) and
   0x1804. Neither is named in the manual.
 
@@ -439,8 +260,8 @@ Measured the same way. Details in [2d-engine.md](2d-engine.md) and
   (XOR 1 or 5 on address bits 10 and 12, set by how far the pitch and the
   base are aligned), and pitches that aren't multiples of 64 still tile
   (overlapping). Rule and measurements in
-  [pci-and-apertures.md](pci-and-apertures.md). 2D engine and windows
-  agree; 3D not checked.
+  [pci-and-apertures.md](pci-and-apertures.md). 2D engine, windows, and 3D's Z buffers
+  and textures agree.
 - Was checklist 14: DEFAULT_PITCH bit 16 is the default tile flag, DST_PITCH
   / SRC_PITCH bit 16 the tile flag, DST_PITCH bits 18:17 a sticky
   destination pitch multiplier (×2, ×4, ×1). DP_CNTL bits 3/4 do nothing.
@@ -462,6 +283,135 @@ Measured the same way. Details in [2d-engine.md](2d-engine.md) and
   emulated with the rest of the stall behaviour (units, GUI_STAT busy, the
   buffer's stored form, the soft reset's loss).
 
+## Settled on a real card: the CCE in PIO mode (2026-12-27)
+
+pcipoke `rage128_cce_pio.py`, with the Mac microcode. Details in
+[cce-pm4.md](cce-pm4.md), tagged **[H]**.
+
+- **FREERUN** (question 24): needed in PIO modes too, but already set after
+  power-up. That's why Mac OS 9 gets away with never writing it. Not checked:
+  whether a PCI reset sets it again once a driver has cleared it.
+- **FIFO depths:** 192, 128 or 64 entries by mode, as in r128_reg.h. PM4_STAT 11:0
+  is the free count.
+- **0x0740** isn't a free count.
+- **PIO window:** 0x1000–0x12FF, and address bit 2 has to match the dword's place
+  in the stream. No padding needed.
+- **Microcode store:** 5 + 32 bits a word, one address for reads and writes, kept
+  over a soft reset, garbage at power-up.
+- **Packets:** Types 0, 1 and 2 and NOP work as described in every PIO mode;
+  PAINT_MULTI's rectangles are x, y, width and height, right and bottom exclusive.
+
+## Settled on a real card: the 2D packets (2026-12-27)
+
+pcipoke `rage128_cce_2d.py`, with both the Mac microcode and Windows XP's (the same
+results except for 0x28). Details in [cce-pm4.md](cce-pm4.md), tagged **[H]**.
+
+- **POLYSCANLINES (was contradiction 13):** the guide's layout, with an entry count;
+  span ends aren't drawn.
+- **TRANS_BITBLT (was 14):** any number of blits, X in the high half. The guide is
+  wrong.
+- **LOAD_PALETTE (was 15):** the first dword is the source datatype and the entries
+  start at 0. They're kept as RGB565.
+- **Scaler dword 6 (was 16):** the source start in half pixels, as 86Box has it.
+- **Header fields (was 17):** every packet carries the dwords its GMC bits 0–3 ask
+  for, with a source or without.
+- **PAINT:** the bottom-right corner isn't drawn.
+- **HOSTDATA_BLT short of data:** finished from the 8-dword buffer, as with
+  HOST_DATA_LAST.
+- **SMALL_TEXT:** signed offsets, height in 31:24. **NEXT_CHAR** works after a
+  header-only packet.
+- **POLYLINE:** each segment without its end point; the brush pattern starts at 0 and
+  runs on.
+- **SET_MODE_24BPP:** scales X in packet scissors to byte columns.
+- **Colour brushes:** 4 bytes a pixel at 24 bpp, and 16 dwords for the 8-pixel ones at
+  24 and 32 bpp. The guide has 8 at 32 bpp.
+- **0x1968 bits 13:12:** how palette entries are stored: as is, RGB565, ARGB1555 or
+  ARGB4444 (see [3d-engine.md](3d-engine.md)).
+- **4 bpp scaler sources:** a byte per texel, index in the low nibble.
+- **TRANS_SCALING:** the key is compared with the neighbouring pixel.
+
+Still open here: how colour brushes in packets draw at 24 bpp, whether TRANS_SCALING
+compares the neighbour at other depths and scales too, and packets 0x26 and 0x27.
+
+## Settled on a real card: WAIT_UNTIL and flips (2026-12-27)
+
+pcipoke `rage128_wait_until.py`, with the Mac microcode. Details in
+[2d-engine.md](2d-engine.md) (WAIT_UNTIL) and [display.md](display.md), tagged **[H]**.
+
+- **OFFSET_FLIP_CNTL (was contradiction 2):** as the manual says, 0 flips at the end of
+  the frame and 1 at once.
+- **WAIT_UNTIL:** stalls the command FIFO until all its conditions hold in the same
+  line. Edges only count once the wait has started, and each ends one wait.
+- **Bit 10:** waits for its count of entries behind it.
+- **CRTC_GUI_TRIG_VLINE:** the window is entered at START and left after END, whatever
+  line it was set on.
+
+Still open here: bits 4–9 and 11 while a bus master channel is busy or an overlay flip is
+pending.
+
+## Settled on a real card: how a triangle is drawn (2026-12-27)
+
+pcipoke `rage128_3d_tri.py`, with the Mac microcode, at 32 bpp. Details in
+[3d-engine.md](3d-engine.md), tagged **[H]**.
+
+- **Coverage:** positions are cut to 1/16 pixel, or 1/4 with 2 sub-pixel bits, and pixels
+  sampled at their centre. The top-left rule decides ties. Exact on every triangle tried,
+  and in whole pictures from Nanosaur and Chess (`rage128_scenes.py`).
+- **Tiling:** Z buffers and textures are laid out as in 2D.
+- **Colours:** floats × 256, cut and clamped. Interpolated at the pixel's centre and cut.
+- **Solid shading** uses SOLID_COLOR, against the guide and 86Box.
+- **SETUP_CNTL:** the vertex walker replaces its COLOR_FCN. SETUP_CNTL_PM4 is another way
+  to write it.
+- **SCALE_3D_CNTL and MISC_3D_STATE_CNTL_REG** share their fields.
+- **Write protection (was checklist 10):** only SOLID_COLOR, WINDOW_XY_OFFSET and the
+  fog table.
+- **As assumed:** the vertex formats, culling, flat-shading vertex, strips and fans, texture
+  mapping and perspective, and the mip slot order.
+
+## Settled on a real card: textures (2026-12-27)
+
+pcipoke `rage128_3d_tex.py`, with the Mac microcode, at 32 bpp. Details in
+[3d-engine.md](3d-engine.md), tagged **[H]**.
+
+- **Was contradiction 20:** MIN_BLEND 4 blends the nearest texels of two levels, as 86Box has it.
+- **Bilinear filter:** 4-bit weights, with exact rounding.
+- **Level of detail:** the largest of the four derivatives, a cheap logarithm, a signed bias, rounded up to sixteenths.
+- **Wrap mode 3** is OpenGL's old GL_CLAMP.
+- **Datatypes:** all but 0 known. CI4 takes a byte a texel, RGB888 isn't supported, YUV is converted.
+- **Tiling:** bit 31 of an offset, with the 2D engine's swap of tile rows.
+- **Alpha mask** between two mip levels.
+
+Still open here: offset bit 30 alone, and how the filter treats chroma in 4:2:2 textures.
+
+## Settled on a real card: the pixel pipeline (2026-12-27)
+
+pcipoke `rage128_3d_pipe.py`, runs 20261227-173626 and -174713, with the Mac microcode. Details in
+[3d-engine.md](3d-engine.md), tagged **[H]**.
+
+- **Alpha test (was contradiction 19):** 0 never, 1 <, 2 <=, 3 ==, 4 >=, 5 >, 6 !=, 7 always, as 86Box and the guide's
+  3D chapter have it.
+- **Combiners (was 21):** the guide is right about function 13, the secondary unit's inputs and the reserved factors.
+- **Table fog (was 23):** Z·256, two entries blended in sixteenths, before Z is cut to the Z buffer's depth.
+- **Arithmetic:** 8-bit whole numbers from vertex to pixel. Every rounding is known.
+- **Texture lighting, ALPHA_COMB_FCN, ROUND_EN and both kinds of dithering:** as the guide says, now with numbers.
+- **2D writes reach the 3D context:** the registers exist once.
+
+- **Colour key** (run 20261227-190100): TEX_CNTL_C bit 12 and CLR_CMP_FCN_3D have to be on together, with the raw texel in CLR_CMP_CLR_3D.
+
+Still open here: what reserved combiner codes do in the
+secondary unit.
+
+## Settled on a real card: depth (2026-12-27)
+
+pcipoke `rage128_3d_depth.py`, run 20261227-182721. Details in [3d-engine.md](3d-engine.md), tagged **[H]**.
+
+- **Z_PIX_WIDTH 2 (was contradiction 22):** a 32-bit Z buffer, as the guide says. 3 writes nothing.
+- **Interpolation of Z:** known to the last bit, but for the order of a strip's vertices.
+- **Perspective:** only for texture coordinates.
+- **Stencil write mask:** as expected.
+
+Still open here: the last bit of colours and texture coordinates.
+
 ## Suggested probe checklist
 
 To run on a real Rage 128 GL. Anything marked **[A]** in the other files is
@@ -480,25 +430,24 @@ expansion from memory, tiling (item 14), 24 bpp and the host data start rule
 2. Reset values of every other register in 0x0000–0x01FF and of the PLL
    registers 0x00–0x3F.
 3. CONFIG_CNTL revision bits, MEM_CNTL at power-on.
-4. GUI_STAT, PM4_STAT and 0x0740 when idle, in each PM4_BUFFER_CNTL mode.
-5. OFFSET_FLIP_CNTL behaviour.
-6. The 3D stipple's BRUSH_Y_X fields and bit order (contradiction 4). The 2D
-   brushes are done.
+4. ~~GUI_STAT, PM4_STAT and 0x0740 when idle, in each PM4_BUFFER_CNTL mode~~:
+   done (see "Settled: the CCE in PIO mode").
+5. ~~OFFSET_FLIP_CNTL behaviour~~: done (see "Settled: WAIT_UNTIL and flips").
+6. ~~The 3D stipple's BRUSH_Y_X fields and bit order (contradiction 4)~~: done, as in
+   2D, and only with a ROP that uses the pattern (3d-engine.md).
 7. ~~HOST_BIG_ENDIAN_EN at 8/16/24/32 bpp, colour and mono~~: done.
-8. A CCE PAINT vs PAINT_MULTI with known operands, to settle the
-   inclusive/exclusive edges.
-9. A textured triangle with known S/T, RHW and filters, read back pixel by
-   pixel. This checks the sample position, fill rule, mip slot layout and
-   CI4 nibble order.
-10. Write 3D context registers with SCALE_3D_FN = 0 and read them back, to see
-    which are protected.
+8. ~~A CCE PAINT vs PAINT_MULTI with known operands~~: done, both exclude the right
+   and bottom edges.
+9. ~~A textured triangle with known S/T and RHW: sample position, mip slot
+   layout, filters, the fill rule for a centre exactly on an edge, CI4~~: done.
+10. ~~Write 3D context registers with SCALE_3D_FN = 0 and read them back, to see
+    which are protected~~: done.
 11. ~~GMC bits 28–30~~: done (see above).
-12. ~~The 3D context copies loading the 2D registers~~: done. Still open:
-    whether 2D writes reach the copies (needs a 3D draw).
+12. ~~The 3D context copies loading the 2D registers~~: done. ~~Whether 2D
+    writes reach the copies~~: done, they're the same registers.
 13. ~~Colour compare HILITE and CMP_EQ_FLIP~~: done. The GL has neither.
 14. ~~What DEFAULT_PITCH bit 16 and DST_PITCH bits 18:16 do~~: done. Still
-    open: the tile layout of 3D colour, Z and texture surfaces (needs a 3D
-    draw).
+    open: the tile layout of 3D colour surfaces and scanout.
 15. ~~Host data~~, ~~Bresenham lines~~, ~~GMC load semantics~~, ~~mono
     expansion from memory~~, ~~tiling~~, ~~24 bpp~~: done. Trapezoids were
     cut back to register readback and a few simple shapes (log-only,
@@ -508,4 +457,7 @@ expansion from memory, tiling (item 14), 24 bpp and the host data start rule
     its full count draws nothing, as a mono one does~~: done, it doesn't
     wait (see "Settled: 24 bpp").
 17. ~~Fog table readback and power-on contents (contradiction 23)~~: done
-    (run 20261215-092351). The Z-to-index mapping waits for the 3D probes.
+    (run 20261215-092351). ~~Z to index~~: done (20261227-173626).
+18. ~~3D timing: fill rate by texture, filter, blend and depth mode and by colour
+    depth, the cost of each triangle, and what a texture or state change adds~~:
+    done (3d-engine.md, "Timing"). Lines, points and vertex buffers aren't measured.

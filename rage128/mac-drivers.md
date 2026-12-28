@@ -188,7 +188,8 @@ Engine" and exports `TtRegister` / `TtDeRegister`.
     in the manual);
   - family 0x512: rewrites TEXTURE_CLR_CMP_MSK_C after every texture palette
     entry.
-- **Texture palette:** 0x1968 = 0x2000, then entries streamed to 0x196C.
+- **Texture palette:** 0x1968 = 0x2000 (entries kept as ARGB1555), then entries streamed
+  to 0x196C.
 - **Polygon stipple:** BRUSH_Y_X is rewritten per primitive as the stipple
   origin (X 4:0, Y 20:16). Rows are loaded bottom first.
 - **Vertex formats:**

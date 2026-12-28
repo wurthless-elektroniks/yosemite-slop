@@ -91,7 +91,28 @@ Stalls the engine until **all** the selected conditions hold (AND).
 | 11 | OV0_FLIP |
 
 Values seen from drivers: 0x1, 0x2, 0x4, 0x8 and 0x400, plus bit 31 for the
-CRTC2 versions **[D]**. The emulation doesn't stall on these yet.
+CRTC2 versions **[D]**. The emulation stalls on bits 0–3 and 10.
+
+On the card **[H]**, the same for writes through the CCE and direct ones:
+
+- A wait holds back everything behind it in the command FIFO. GUI_STAT bit 21
+  (ENG_EV_BUSY) is set meanwhile. The FIFOs keep filling: the 64-entry command FIFO
+  first, then the CCE's. Registers below 0x1000 written directly still take effect.
+- "All" means **in the same line**. 0x6 (start and end of the window) and 0xC (end,
+  and being inside) never finish. 0xA is the same as 0x2.
+- Bits 1 and 2 need an edge **after** the wait starts, and each edge ends one wait
+  only. The start comes when the raster reaches the window's first line, the end
+  one line after its last. Bit 3 goes straight through if the raster is inside.
+- What counts as inside has a catch, see CRTC_GUI_TRIG_VLINE in
+  [display.md](display.md).
+- Bit 0 waits while a flip is pending, and not at all without one. Combined with a
+  raster bit, that has to hold in a line after the flip.
+- Bit 10 waits until as many entries as the count are in the command FIFO behind it.
+  A count above 64 never finishes.
+- None of the other bits stalled with bus mastering and the overlay off. Bits 12–19
+  and 27–31 read back 0, so bit 31 does nothing on this card.
+- A wait that can't finish ends when the window is moved so that it can, or with a
+  GUI soft reset, which drops what's in the FIFO.
 
 The guide **[S]** describes the overlay interlock behind bit 11: with
 OV0_STALL_GUI_UNTIL_FLIP set, unlocking the overlay registers drops an
@@ -206,10 +227,10 @@ engine when the kext starts). Without the alias, every rectangle it draws has
 destination datatype 0, and the screen stays at the boot grey while the OS
 runs underneath.
 
-Whether 2D writes reach the context copies (the other direction) isn't known
-**[A]**: the copies can't be read back, so it takes a 3D draw to find out. The
-emulation doesn't do that, which leaves the Mac OS 9 3D path, checked against
-real hardware, unchanged.
+2D writes reach the context copies as well: the registers exist only once
+**[H]** (pcipoke `rage128_3d_pipe.py`, run 20261227-173626). A 2D write of the
+destination, datatype, ROP, a scissor or the write mask moves what 3D draws,
+and a GMC with bit 27 clear turns 3D drawing off.
 
 | Register                         | Notes                                                                                      |
 |----------------------------------|--------------------------------------------------------------------------------------------|
@@ -511,9 +532,8 @@ brushes in every depth). The Mac OS 9 and NT drivers' output fits it.
   The emulation doesn't model this.
 
 The 3D polygon stipple is another matter. Mac OS 9's RAVE engine writes the
-stipple origin's Y in bits 20:16, and the emulation reads it there for 3D.
-That hasn't been checked on the card yet (see open questions and the 3D
-notes).
+stipple origin's Y in bits 20:16, where it does nothing: 3D goes by the same fields as
+2D **[H]** (see the 3D notes).
 
 ## ROP3 and the pixel write
 

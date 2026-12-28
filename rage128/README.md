@@ -15,6 +15,7 @@ Claude analyzed the following to generate this:
   the register name table in its OpenGL driver
 - ATI's NT4 (4.3.3261) and XP (6.13.10.5004) Rage 128 drivers, checked for
   trapezoid register use
+- ATI's XP driver 6.13.3279, for its CCE microcode
 - Mac OS 9 drivers: the card ROM ndrv, ATI Driver Update, ATI Graphics
   Accelerator and the ATI Rage 128 3D Accelerator RAVE engine
 - Mac OS X 10.4 ATIRage128 drivers (1.4.4): kext, GL, 2D and DVD
@@ -24,8 +25,8 @@ Claude analyzed the following to generate this:
   Mac OS 9 RAVE)
 - Register probes of a real Apple OEM Rage 128 GL PCI card in an x86 test rig
   (pcipoke), including a replay of its Open Firmware setup captured in MAME,
-  and 2D engine drawing on it read back from VRAM (fills, brushes, blits and
-  host data)
+  2D engine drawing on it read back from VRAM (fills, brushes, blits and
+  host data), and the CCE in PIO mode (packets, waits and flips)
 
 ## Introduction
 
@@ -106,7 +107,7 @@ off these codes (see [mac-drivers.md](mac-drivers.md)).
 The source for these notes:
 
 - the `yosemite-slop` branch of `wurthless-elektroniks/mame`
-  (`src/devices/bus/pci/rage128.cpp`, `rage128.h`,
+  (`src/devices/video/rage128*.cpp`, `src/devices/bus/pci/rage128_pci.cpp`,
   `src/mame/apple/macyosemite.cpp`);
 - notes kept while disassembling the Mac OS 9 "ATI Rage 128 3D Accelerator"
   RAVE extension (PEF, built 2002-09-03);
@@ -121,7 +122,10 @@ The source for these notes:
 - 2D engine probes on the same card through direct register writes: register
   readback, fills, ROPs, scissors, write mask, colour compare, brushes,
   blits and host data. Each run was recorded and replayed in MAME to compare
-  the two access by access.
+  the two access by access;
+- CCE probes on the same card in PIO mode, with the microcode from Mac OS X and from
+  Windows XP: the microcode store, FIFO modes, 2D packets, WAIT_UNTIL and page flips;
+- the first 3D probes on the same card: single triangles with inline vertices.
 
 The emulation boots Mac OS 9 to the desktop with 2D and RAVE 3D acceleration,
 on both the B&W G3 driver and MAME's Beige G3 (through a PCI slot patch). It
