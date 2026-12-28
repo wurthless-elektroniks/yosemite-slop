@@ -17,14 +17,6 @@ have moved to the end.
 
 The reference itself is settled (29.498 MHz on the Apple card, see below).
 
-### 6. CONFIG_CNTL revision field width
-
-- The manual gives CFG_ATI_REV_ID as 19:16.
-- The emulation returns 20:16.
-
-The Apple card reports PCI revision 0. ATI's Win9x driver only knows GL/VR
-revisions 2 and 3.
-
 ### 8. Conflicting notes on Mac OS 9's SETUP_CNTL
 
 One emulation comment says Mac OS 9 writes SETUP_CNTL = 0. Another says it
@@ -56,17 +48,10 @@ monitor attached.
 
 **PCI, bus mastering and the CCE**
 
-- AGP_APER_OFFSET as an offset into the host AGP aperture, with the card's
-  GART window fixed at 32 MiB.
 - 0x0740 reporting free FIFO entries in its low byte. It doesn't on the card
   **[H]**, but Mac OS 9 checks it before each submission, so an emulator has to keep
   that check passing. What the register really is isn't known.
 - What 0x1300–0x13FF leads to in the PIO modes.
-- GUI DMA register names (BM_QUEUE_STATUS 0x0A10, table at 0x0A50) and the
-  copy direction for command values other than 0x28xxxxxx. The guide
-  documents a system-to-VRAM transfer through BM_SYSTEM_TABLE, with a
-  trigger code in the table address, but gives no addresses and no code for
-  the other direction **[S]**.
 
 **Display and VGA**
 
@@ -77,36 +62,24 @@ monitor attached.
 
 **2D engine**
 
-- SCALE_PITCH units, 0x1A20 as the scaler source format, and blending only
-  when MISC_3D_STATE_CNTL_REG sets a blend function.
-
 - Where Z_EN and STENCIL_EN are, which GMC bit 27 clear should also clear
   per the manual.
 
 **3D engine**
 
 - The TEX_CNTL_C bit 13 name. Its effect is confirmed on hardware.
-- That the secondary unit's MAG_BLEND 2 is linear (from 86Box).
 
 ## Not emulated at all
 
 These are worth characterising on hardware if anyone has the time.
 
-- How long 2D drawing takes. 3D is measured (see "Timing" in [3d-engine.md](3d-engine.md)).
 - Tiled scanout (CRTC_OFFSET_CNTL TILE_EN).
 - DST_PITCH bits 18:17 (the destination pitch multiplier), SURF_TRANSLATION_DIS and
-  MM_DATA going through the SURFACE windows, tiles with a pitch that isn't a multiple of 64
-  bytes, and the texture layout of offset bit 30 alone.
+  MM_DATA going through the SURFACE windows, and tiles with a pitch that isn't a multiple of 64
+  bytes.
 - CRTC2, and LVDS/TMDS panel scaling.
 - VQ textures (datatype 0). No known driver uses them, so not worth working on. The GL has no S3TC.
-- The direct (non-CCE) setup engine. The Windows NT GDI GradientFill path
-  programs RED_X_INC … ALPHA_START (0x1A40–0x1A6C). In ATI's XP driver
-  6.13.10.5004 it is one 9-register burst from 0x1A40, after SCALE_3D_CNTL
-  (0x1A00) = 0x82 and a GMC with bit 27 (GMC_3D_FCN_EN) and ROP 0xCC, for the
-  two rectangle modes only (triangles go back to GDI) **[D]**. 86Box draws
-  it as a 2D rectangle taking its colour from the 3D pipe **[8]**, which fits.
-  Mac OS X's GL bundle also writes 0x1A40–0x1A60 and 0x1A88–0x1A90 in
-  3-register bursts, purpose unknown **[D]**.
+- The direct (non-CCE) setup engine with textures or Z. Gradient rectangles are done (see "Settled: gradient rectangles").
 - Trapezoids. No known driver uses them, so the emulation doesn't need
   them. The basic walk is measured (see [2d-engine.md](2d-engine.md)); still
   open: sub-pixel starts with non-zero error terms, BRES_SIGN on left-going
@@ -127,9 +100,8 @@ These are worth characterising on hardware if anyone has the time.
   BRES_SIGN and POLY_LINE are emulated for register lines.)
 - Register lines with ERR/INC/DEC outside a Bresenham set-up (a positive
   starting ERR, a positive DEC, all three zero). Measured, no rule found.
-- Scaler blocks: source tiling, the source start phase when filtering, YUV
-  sources.
-- WAIT_UNTIL's waits for bus master channels and the overlay (bits 4–9 and 11, see
+- What 3D state does to the scaler's filter (see "Settled: the scaler").
+- WAIT_UNTIL's waits for the overlay and for bus master channels other than GUI DMA's (bits 4–6, 8, 9 and 11, see
   [2d-engine.md](2d-engine.md)).
 - The DVD sub-picture and motion compensation / IDCT blocks.
 - The write protection while SCALE_3D_FN = 0 (SOLID_COLOR, WINDOW_XY_OFFSET and the fog
@@ -333,8 +305,7 @@ results except for 0x28). Details in [cce-pm4.md](cce-pm4.md), tagged **[H]**.
 - **4 bpp scaler sources:** a byte per texel, index in the low nibble.
 - **TRANS_SCALING:** the key is compared with the neighbouring pixel.
 
-Still open here: how colour brushes in packets draw at 24 bpp, whether TRANS_SCALING
-compares the neighbour at other depths and scales too, and packets 0x26 and 0x27.
+Still open here: how colour brushes in packets draw at 24 bpp, and packets 0x26 and 0x27.
 
 ## Settled on a real card: WAIT_UNTIL and flips (2026-12-27)
 
@@ -349,8 +320,8 @@ pcipoke `rage128_wait_until.py`, with the Mac microcode. Details in
 - **CRTC_GUI_TRIG_VLINE:** the window is entered at START and left after END, whatever
   line it was set on.
 
-Still open here: bits 4–9 and 11 while a bus master channel is busy or an overlay flip is
-pending.
+Still open here: bit 11 while an overlay flip is pending, and bits 4–6, 8 and 9 while their own bus master channels are
+busy. Bit 7 is settled, see "bus mastering" below.
 
 ## Settled on a real card: how a triangle is drawn (2026-12-27)
 
@@ -385,8 +356,7 @@ pcipoke `rage128_3d_tex.py`, with the Mac microcode, at 32 bpp. Details in
 - **Datatypes:** all but 0 known. CI4 takes a byte a texel, RGB888 isn't supported, YUV is converted.
 - **Tiling:** bit 31 of an offset, with the 2D engine's swap of tile rows.
 - **Alpha mask** between two mip levels.
-
-Still open here: offset bit 30 alone, and how the filter treats chroma in 4:2:2 textures.
+- **Offset bit 30** alone: the same tiles, filled with blocks of 64 bytes.
 
 ## Settled on a real card: the pixel pipeline (2026-12-27)
 
@@ -415,7 +385,81 @@ pcipoke `rage128_3d_depth.py`, run 20261227-182721. Details in [3d-engine.md](3d
 - **Perspective:** only for texture coordinates.
 - **Stencil write mask:** as expected.
 
-Still open here: the last bit of colours and texture coordinates.
+For colours and texture coordinates see "interpolation" below.
+
+## Settled on a real card: the scaler (2026-12-28)
+
+pcipoke `rage128_2d_scaler.py`, runs 20261228-081447, -082859 and -083616, by direct register writes. Details in
+[2d-engine.md](2d-engine.md), "Scaler registers", tagged **[H]**.
+
+- **It's the 3D engine's texture unit**, with its formats, filter, combiner, blending, keys and dithering, and
+  some of its registers.
+- **Tiled sources:** only through PRIM_TEX_0_OFFSET_C, not in packets.
+- **SCALE_PITCH** counts 8 texels; **0x1A20** is the source format.
+- **Blending** needs TEX_CNTL_C bit 9, and the texel's alpha SCALE_3D_CNTL bit 30.
+- **Increments** are 16.16, not 4.12 as the guide has them. **0x19D8** writes the accumulators.
+- **SCALE_SRC_HEIGHT_WIDTH** is where the source ends; 0 is no end.
+- **YUV 4:2:2:** blended first, then converted.
+- **TRANS_SCALING's wrong pixel:** at every depth and scale, but only in rectangles that start at an odd pixel.
+
+- **Wrap mode 3 (border) for T**, left in PRIM_TEX_CNTL_C by 3D drawing, puts the border colour in the filter's upper row.
+
+The 3D engine's filter treats 4:2:2 chroma the same way (run 20261228-121444).
+
+Still open here: what a filtered rectangle's first column is compared by if it starts at an odd pixel.
+
+## Settled on a real card: gradient rectangles (2026-12-28)
+
+pcipoke `rage128_2d_gradient.py`, runs 20261228-095202 and -095501. Details in [2d-engine.md](2d-engine.md), "Gradient
+rectangles", tagged **[H]**.
+
+- **0x1A40–0x1A9C** are the interpolators: eight of them, step across, step down and start each.
+- **Any 2D rectangle** takes its colours from them with SCALE_3D_FN 2 or 3 and a ROP that uses the source.
+- **Mac OS X's OpenGL** writes the red, green, blue and alpha ones. So that's what its bursts to 0x1A40 and 0x1A88 are.
+
+Still open: textured rectangles, which hang.
+
+## Settled on a real card: interpolation (2026-12-28)
+
+pcipoke `rage128_3d_interp.py`, run 20261228-121444. Details in [3d-engine.md](3d-engine.md), tagged **[H]**.
+
+- **Colours, specular colour and fog:** known to the last bit.
+- **Z:** the products are cut before they're subtracted. That explains what was left over in Chess and in Unreal's Vortex Rikers.
+- **0x1AA0–0x1AB4** are Z's interpolator, and **0x1B00–0x1BFC** the setup engine's vertices.
+- **MAG_BLEND 2** is nearest in the secondary unit too, not linear as in 86Box.
+- **Vertex buffers** (packet 0x23) need bus mastering on, even if they're in VRAM. Without it the CCE waits for ever.
+
+- **Texture coordinates:** known to the last bit too, with the card's table for 1/Q (runs 20261228-123144, -123205, -124119).
+- **0x23's second dword** does nothing. Float colours don't work from vertex buffers (runs 20261228-123224, -124220).
+
+Still open: what a Q of 0 or less does, and which other float fields vertex buffers don't take (specular, fog, S2/T2).
+
+## Settled on a real card: power-on and interrupts (2026-12-28)
+
+pcipoke `rage128_power.py`, runs 20261228-110908 and -111407. Details in [pci-and-apertures.md](pci-and-apertures.md)
+("Values after a reset") and [display.md](display.md), tagged **[H]**.
+
+- **Reset values** of the registers and PLLs. Much of the engine's state survives a PCI reset.
+- **Chip revision:** CONFIG_CNTL has 2, though the PCI revision is 0. The Win9x driver knows 2 and 3.
+- **Post divider 5** isn't /16 but the PCI clock.
+- **VBLANK and VSYNC** are 11 lines apart. **GUI_IDLE** is set all the time the engine is idle.
+- **The ROM past 0x12800** is empty: zeros, but for 0x10 every 422 bytes.
+
+- **Another PPLL_DIV_n** takes effect when it's written with its update bit set.
+- **FREERUN** is set by a GUI soft reset as well as by a PCI reset.
+- **CRTC_STATUS** bits 2 and 3: odd line and odd frame (run 20261228-112108, as the two above).
+
+## Settled on a real card: bus mastering (2026-12-28)
+
+pcipoke `rage128_bm.py`, runs 20261228-113931, -114726 and -115341. Details in [cce-pm4.md](cce-pm4.md) and
+[2d-engine.md](2d-engine.md) ("Bus-master GUI DMA"), tagged **[H]**.
+
+- **The PCI GART** serves command fetches only, for all 32 MiB, and keeps one page's translation.
+- **Indirect buffers and the ring** work as the guide says, but for the ring's wraparound, which is broken as Linux has it.
+- **GUI DMA** copies both ways, chosen by bit 0 of the table's address, and is probably VIP channel 3.
+- **2D, vertices and textures** in system memory don't work with the PCI card.
+
+Still open: what other bus master channels do, and all of this on an AGP card.
 
 ## Suggested probe checklist
 
@@ -431,10 +475,10 @@ on 2026-12-09, Bresenham lines, the GMC loads (items 11 and 12), mono
 expansion from memory, tiling (item 14), 24 bpp and the host data start rule
 (item 16) on 2026-12-14 (see above).
 
-1. What follows the image in the option ROM EEPROM (past 0x12800).
-2. Reset values of every other register in 0x0000–0x01FF and of the PLL
-   registers 0x00–0x3F.
-3. CONFIG_CNTL revision bits, MEM_CNTL at power-on.
+1. ~~What follows the image in the option ROM EEPROM (past 0x12800)~~: done, nothing.
+2. ~~Reset values of every other register in 0x0000–0x01FF and of the PLL
+   registers 0x00–0x3F~~: done (pci-and-apertures.md, display.md).
+3. ~~CONFIG_CNTL revision bits, MEM_CNTL at power-on~~: done, 2 and 0x0800_0300.
 4. ~~GUI_STAT, PM4_STAT and 0x0740 when idle, in each PM4_BUFFER_CNTL mode~~:
    done (see "Settled: the CCE in PIO mode").
 5. ~~OFFSET_FLIP_CNTL behaviour~~: done (see "Settled: WAIT_UNTIL and flips").

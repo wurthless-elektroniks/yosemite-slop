@@ -296,7 +296,7 @@ used here. The NT display driver is the source of:
 - the POLYSCANLINES layout;
 - the 0x1F packet marker;
 - the GDI GradientFill path, which programs RED_X_INC … ALPHA_START
-  (0x1A40–0x1A6C). See open-questions.md for what the XP driver does.
+  (0x1A40–0x1A60). See "Gradient rectangles" in 2d-engine.md.
 
 Checked since, for trapezoid register use (none found, see
 [2d-engine.md](2d-engine.md)): the NT4 driver 4.3.3261 (Aug 2001; packets

@@ -35,8 +35,7 @@ The card reports all three itself, with no Mac firmware run: the IDs, revision 0
 and subsystem B530:0408 come straight from config space, and 16 MiB of VRAM
 reads back after the Open Firmware setup **[H]**.
 
-ATI's Win9x driver only knows Rage 128 GL/VR revisions 2 and 3, so revision 0 on
-the Apple board is worth noting **[D]**.
+ATI's Win9x driver only knows Rage 128 GL/VR revisions 2 and 3 **[D]**. CONFIG_CNTL on the Apple card has 2 **[H]**.
 
 The emulation gives the VR 8 MiB, the GL 16 MiB and the Pro 32 MiB as
 defaults **[A]**. CONFIG_MEMSIZE allows up to 32 MiB of VRAM **[M]**.
@@ -48,10 +47,10 @@ defaults **[A]**. CONFIG_MEMSIZE allows up to 32 MiB of VRAM **[M]**.
 | 0x04 | Status after reset: capabilities list, medium DEVSEL. The PCI GL is fast-back-to-back capable but **not** 66 MHz capable: status 0x0290 **[D][H]**. AGP parts: 0x0230 **[A]** |
 | 0x2C | Subsystem IDs, set by writing ADAPTER_ID_W at cfg 0x4C **[M]** |
 | 0x34 | Capabilities pointer: 0x50 on AGP parts **[M]**, 0x5C on PCI parts **[M][H]** |
-| 0x3C | Interrupt pin A. The emulation uses MIN_GNT 0x08, MAX_LAT 0x00 **[A]** |
-| 0x50 | AGP capability: ID 2, next 0x5C, revision 1.0 **[M]** |
-| 0x54 | AGP status: RQ depth 0x1F (31:24), SBA (bit 9), rates 1x/2x (0x3), or 1x/2x/4x (0x7) on the Pro **[A]** |
-| 0x58 | AGP command, writable bits 0x1F00_0307 **[A]** |
+| 0x3C | Interrupt pin A, MIN_GNT 0x08, MAX_LAT 0x00 **[H]** |
+| 0x50 | AGP capability: ID 2, next 0x5C, **revision 2.0** **[H]** (the manual has 1.0). The PCI card has it too, but its pointer at 0x34 skips it |
+| 0x54 | AGP status: RQ depth 0x1F (31:24), SBA (bit 9), rates 1x/2x (0x3) **[H]**, or 1x/2x/4x (0x7) on the Pro **[A]** |
+| 0x58 | AGP command, 0x0000_0200 after reset **[H]**. Writable bits 0x1F00_0307 **[A]** |
 | 0x5C | Power management capability: ID 1, last in the list, D0/D1/D3 and **no D2** **[M][H]** |
 | 0x60 | PMCSR, power state in bits 1:0 |
 
@@ -129,7 +128,7 @@ later ATI parts **[A]**.
 | 4 | APER_REG_ENDIAN: 32-bit swap of **every** register access, through both register apertures in BAR2 and through BAR1 **[H]** (the manual implies one aperture) |
 | 8 | CFG_VGA_RAM_EN |
 | 9 | CFG_VGA_IO_DIS |
-| 19:16 | CFG_ATI_REV_ID (chip revision) |
+| 19:16 | CFG_ATI_REV_ID (chip revision). **2 on the Apple card**, whose PCI revision is 0 **[H]** |
 
 Details measured on a real card **[H]**:
 
@@ -165,7 +164,7 @@ are little-endian.
 |----------|-------|
 | `CONFIG_MEMSIZE` 0xF8 | VRAM size in bytes, 1 MiB granularity, max 32 MiB **[M]**. The Mac Open Firmware driver writes 16 MiB here, and it reads back **[D][H]** |
 | `CONFIG_MEMSIZE_EMBEDDED` 0x114 | Reads 0 in the emulation **[A]**. The guide says no Rage 128 has embedded memory; it was meant for a later part **[S]** |
-| `MEM_CNTL` 0x140 | Memory type. The emulation sets 1 (SDR SGRAM) at reset **[A]**. The Mac Open Firmware driver writes 0x6000_4300 **[D]** |
+| `MEM_CNTL` 0x140 | Memory type. 0x0800_0300 after a reset **[H]**. The Mac Open Firmware driver writes 0x6000_4300 **[D]** |
 | `MEM_SDRAM_MODE_REG` 0x158 | 0x0030_0000 at power-on **[H]**. The Mac Open Firmware driver read-modify-writes it, setting bit 31 for about 32 ms to issue an SDRAM mode-register set, then clearing it; later it writes 0x0031_0031 and repeats the bit 31 pulse **[D]** |
 | 0x144–0x154 | `EXT_MEM_CNTL` 0x144, `MEM_ADDR_CONFIG` 0x148, `MEM_INTF_CNTL` 0x14C, `MEM_STR_CNTL` 0x150, `MEM_INIT_LAT_TIMER` 0x154 (names from an early Linux `aty128.h`, **[D]**). The Mac Open Firmware driver's values are in [mac-drivers.md](mac-drivers.md) |
 | `HW_DEBUG` 0x128, `HOST_PATH_CNTL` 0x130 | Names from the same header **[D]**. Open Firmware writes 0x0C and 0x7F |
@@ -173,6 +172,58 @@ are little-endian.
 | `AGP_APER_OFFSET` 0x178 | AGP image within the card's address space. The manual gives 32 MiB **[M]**. The emulation treats it as an offset into the host's AGP aperture, with the card-side window fixed at 32 MiB **[A]** |
 | `PCI_GART_PAGE` 0x17C | PCI scatter-gather table base (8192 dword entries). Bit 0 = disable the PCI GART **[M]**. The guide limits the PCI GART to 4 MiB on PCI cards **[S]**. See [cce-pm4.md](cce-pm4.md) |
 | `BUS_CNTL` 0x30 | Bit 6 = BUS_MASTER_DIS **[D]** |
+
+## Values after a reset **[H]**
+
+Read from the Apple card with pcipoke `rage128_power.py`, runs 20261228-110908 (PCI reset) and -111407 (power off for a
+while), before anything had been written to it. What isn't listed below 0x1000 was 0, held garbage or wasn't read.
+From 0x400 up it was read once the clocks were running. The PLL registers are in [display.md](display.md).
+
+| Register                     | Value                        | Notes                                 |
+|------------------------------|------------------------------|---------------------------------------|
+| BUS_CNTL 0x30                | 880F4F41                     | bus mastering off (bit 6)             |
+| GEN_INT_STATUS 0x44          | 00080000                     | GUI_IDLE                              |
+| CRTC_GEN_CNTL 0x50           | 04000000                     | CRTC_DISP_REQ_EN_B                    |
+| CRTC_EXT_CNTL 0x54           | 00E00000                     |                                       |
+| DAC_CNTL 0x58                | FF000000                     |                                       |
+| GPIO_MONID 0x68              | 00000700                     | the pins, nothing connected           |
+| CONFIG_CNTL 0xE0             | 00020000                     | chip revision 2                       |
+| CONFIG_XSTRAP 0xE4           | 00002442                     |                                       |
+| CONFIG_BONDS 0xE8            | 0000000E                     |                                       |
+| HOST_PATH_CNTL 0x130         | 0000207F                     |                                       |
+| MEM_CNTL 0x140               | 08000300                     |                                       |
+| EXT_MEM_CNTL 0x144           | 0000D67F                     |                                       |
+| MEM_INIT_LAT_TIMER 0x154     | 3FFFFFFF                     |                                       |
+| MEM_SDRAM_MODE_REG 0x158     | 00300000                     |                                       |
+| AGP_CNTL 0x174               | 00700000                     |                                       |
+| AGP_APER_OFFSET 0x178        | 02000000                     | 32 MiB, as the manual says            |
+| PCI_GART_PAGE 0x17C          | 00000001                     | PCI GART off                          |
+| 0x180, 0x190, 0x1A4          | 00000102, 000507F0, 00C00700 |                                       |
+| CRTC_GUI_TRIG_VLINE 0x218    | 80000000                     | in range: the raster stands at line 0 |
+| OV0_SCALE_CNTL 0x420         | 80FF0000                     | in reset                              |
+| 0x428, 0x42C                 | 00000001                     | vertical accumulator starts           |
+| 0x430, 0x434                 | 00000FFF, 000007FF           |                                       |
+| 0x488, 0x48C                 | 20000000                     | horizontal accumulator starts         |
+| 0x4F8                        | 00000010                     |                                       |
+| PM4_STAT 0x7B8               | 000000C0                     | 192 free entries                      |
+| 0x7D0                        | 00000007                     |                                       |
+| BM_QUEUE_STATUS 0xA10, 0xA14 | 00802222                     |                                       |
+| BM_CHUNK_0_VAL 0xA18         | 000000FF                     |                                       |
+| 0xA1C                        | 0F0F0F0F                     |                                       |
+| SURFACE_DELAY 0xB00          | 00000131                     |                                       |
+| GUI_STAT 0x1740              | 00000040                     | idle                                  |
+| 0x1744                       | 00000102                     |                                       |
+| TRI_LIN_CNTL 0x1804          | 000000F0                     |                                       |
+
+**A PCI reset doesn't touch most of the 2D and 3D state.** These keep what they held, and hold garbage after power-on:
+the brush (0x1470–0x157C), the colour compare, source and brush colours, scratch registers, Bresenham registers,
+scissors, DP_DATATYPE, DP_MIX, the write mask, DEFAULT_SC_BOTTOM_RIGHT, Z_STEN_CNTL_C and STEN_REF_MASK_C. The CCE's
+microcode and the fog table do too.
+
+These are cleared to 0: DST_OFFSET, DST_PITCH, SRC_OFFSET, SRC_PITCH, DEFAULT_OFFSET, DEFAULT_PITCH, DP_CNTL,
+SRC_SC_BOTTOM and nearly all of the 3D context (0x1CA0–0x1D3C), and below 0x1000 everything tried: BIOS scratch
+registers, AGP_BASE, cursor colours, overlay keys, PM4_BUFFER_OFFSET, surfaces.
+BIOS_4–7_SCRATCH (0x20–0x2C) don't exist: they read 0 whatever is written.
 
 ## The card's own address space
 

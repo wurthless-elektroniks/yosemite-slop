@@ -22,13 +22,16 @@ Type 0 packets beforehand.
 | Addr | Name | Source |
 |------|------|--------|
 | 0x071C | PM4_VC_FPU_SETUP | [D] |
-| 0x1800 | TEX_CNTL | [D] |
+| 0x1800 | TEX_CNTL: TEX_CNTL_C (0x1C9C) by another address **[H]**. Mac OS X enables blending for its cursor here | [D] |
 | 0x1804 | ? (the emulation calls it TRI_LIN_CNTL; unconfirmed, not in the manual) | [D] |
 | 0x1968 | TEX_PALETTE_WR_INDEX (name assumed) | [D] |
 | 0x196C | TEX_PALETTE_WR (name assumed) | [D] |
 | 0x1A00 | SCALE_3D_CNTL | [D] |
 | 0x1A0C | COMPOSITE_SHADOW_ID: 24-bit count of 3D primitives. A GUI soft reset leaves it alone **[H]** | [M] |
 | 0x1A24 / 0x1A28 | CLR_CMP_CLR_3D / CLR_CMP_MSK_3D | [M] |
+| 0x1A40–0x1A9C | The interpolators' steps and starts, see "Gradient rectangles" in [2d-engine.md](2d-engine.md) and [The setup engine's registers](#the-setup-engines-registers-h). Not writable while SCALE_3D_FN is 0 | [H] |
+| 0x1AA0–0x1AB4 | The same for Z | [H] |
+| 0x1B00–0x1BC0, 0x1BE8–0x1BFC | The setup engine's vertices, see [The setup engine's registers](#the-setup-engines-registers-h) | [H] |
 | 0x1820 / 0x1824 | DESTINATION_3D_CLR_CMP_VAL / _MSK | [M] |
 | 0x1BC4 | SETUP_CNTL | [D] |
 | 0x1BC8 | SOLID_COLOR: the colour of solid shading | [D] [H] |
@@ -74,8 +77,8 @@ draws captured from Chess, Nanosaur and Unreal the two always agreed.
 > the driver writes SCALE_3D_FN again. Nothing 3D is drawn until then **[H]**.
 > The emulation models no protection but the fog table's.
 >
-> On the card very little is protected **[H]**: only **SOLID_COLOR** and
-> **WINDOW_XY_OFFSET** (and the fog table, see "Table fog") ignore writes while
+> On the card very little is protected **[H]**: only **SOLID_COLOR**,
+> **WINDOW_XY_OFFSET**, the interpolators from 0x1A40 on (and the fog table, see "Table fog") ignore writes while
 > SCALE_3D_FN is 0. SETUP_CNTL and the whole context block 0x1C98–0x1D44 take
 > them.
 
@@ -366,7 +369,12 @@ goes first, as Mac OS 9 has it.
 The guide calls walk 1 PRIM_WALK_IND and walk 2 PRIM_WALK_LIST **[S]**.
 
 - **3D_RNDR_GEN_PRIM (0x25):** walk 3. Vertices follow VC_CNTL in the packet.
-- **3D_RNDR_GEN_INDX_PRIM (0x23):** the vertex buffer address comes first.
+- **3D_RNDR_GEN_INDX_PRIM (0x23):** the vertex buffer address comes first. Its lowest three bits are ignored **[H]**. The second
+  dword, which the guide calls the vertex count, makes no difference: 6 to 1200 all draw the same 12 vertices **[H]**. The
+  card only fetches vertices with bus mastering on, even from VRAM; without it the CCE waits for ever **[H]**.
+- **Colours as floats don't work from a vertex buffer.** With DIFFUSE_BGR and DIFFUSE_A in VC_FORMAT the card takes the vertices
+  to be four dwords shorter, and draws them in colours left over from before. Packed colours are fine **[H]**. Inline
+  vertices take both.
   Walk 2 reads vertices one after another from it. Walk 1 reads 16-bit
   indices from the packet, two per dword, low half first. Mac OS 9 uses walk 1
   ("WALK_LIST" in its terms) **[D]**.
@@ -540,8 +548,8 @@ MIN_BLEND values:
 
 All of them are checked **[H]**.
 
-MAG_BLEND: odd values are linear. The secondary unit also treats 2 as linear.
-Unreal under Mac OS 9 writes 5 **[8]/[D]**.
+MAG_BLEND: odd values are linear and even ones nearest, in both units **[H]**. 86Box also makes 2 linear in the
+secondary unit **[8]**, which is wrong. Unreal under Mac OS 9 writes 5 **[D]**.
 
 The guide **[S]** agrees on MIN_BLEND 0–3 and 5 and on MAG_BLEND (even
 nearest, odd bilinear), but calls MIN_BLEND 4 "1×1 filtering", which it isn't.
@@ -588,8 +596,9 @@ A level's rows are as many bytes as it is wide, however small it is, down to one
 
 Offset bits 25:0 are the card address (bit 25 set means GART memory). Bit 31 selects tiles, the same as
 in 2D and with the same swap of every other row (see [pci-and-apertures.md](pci-and-apertures.md)),
-whatever bit 30 is **[H]**. Bit 30 alone gives another layout: blocks of 64 bytes, 8 bytes wide at 8 bpp and 16
-at 16 and 32 bpp, one after another to the right **[H]**. The rest of it isn't worked out, and nothing is known to use it.
+whatever bit 30 is **[H]**. Bit 30 alone gives the same 1 KB tiles in the same places, but filled differently: with
+blocks of 64 bytes, row by row, each holding 8x8 texels at 8 bpp, 8x4 at 16 bpp and 4x4 at 32 bpp **[H]**. Nothing is
+known to use that.
 
 ### Level of detail **[H]**
 
@@ -620,8 +629,10 @@ result = (p·(16 − y) + q·y + 16) >> 5
 ```
 
 Texels are widened to 8 bits a channel first, by repeating their top bits, and indexed ones are looked up first.
+YUV 4:2:2 is the other way round: Y, U and V are blended, each texel with its own pair's chroma, and then converted. The 2D
+scaler does the same.
 
-1 / *Q* comes out slightly low: 1 − 2^-17 for *Q* = 1. So a coordinate exactly on a sixteenth of a texel gets the weights of the one
+1 / *Q* comes out slightly low: 1 − 2^-18 for *Q* = 1. So a coordinate exactly on a sixteenth of a texel gets the weights of the one
 before, and a texture drawn 1:1 with bilinear filtering is blurred by a sixteenth of the neighbouring texels.
 
 ### Texture datatypes
@@ -682,6 +693,11 @@ is turned into them **[H]**:
 | 1     | ARGB8888 cut to RGB565 (what LOAD_PALETTE uses) |
 | 2     | ARGB8888 cut to ARGB1555                        |
 | 3     | ARGB8888 cut to ARGB4444                        |
+
+**The palette shares its memory with the texture cache [H].** Entries written while the source
+datatype isn't a palette format are lost, and pixels then show texels of earlier pictures. So set the
+datatype first, as LOAD_PALETTE does. Drawing with another format in between overwrites part of the palette.
+Seen with the 2D scaler (pcipoke `rage128_2d_scaler.py`, run 20261228-082859).
 
 Mac OS 9 writes **0x2000** before streaming, so its entries should be ARGB8888, kept
 as ARGB1555. The entry number is the low byte, and wraps past 255 **[H]**.
@@ -883,17 +899,18 @@ The emulation now takes 10 bits of pitch.
 
 ### How Z is interpolated **[H]**
 
-From pcipoke `rage128_3d_depth.py` (run 20261227-182721) and the captured scenes. Done this way, 25 of 14 million Z values in
-48 scenes from Unreal, Nanosaur and Chess differ from the card's.
+From pcipoke `rage128_3d_depth.py` (run 20261227-182721), `rage128_3d_interp.py` (run 20261228-121444) and the captured
+scenes. Done this way, all 14 million Z values in 48 scenes from Unreal, Nanosaur and Chess are the card's.
 
 1. The vertices' Z is limited to 0–1, multiplied by 2^24 and cut. 1.0 becomes 0xFFFFFF. That goes for 16- and 32-bit Z too.
 2. The origin is the top vertex. The slopes come from the two sides from there, (x1, y1, z1) and (x2, y2, z2):
-   `s = 1 / (x1·y2 − x2·y1)`, then `dz/dx = z1·(y2·s) − z2·(y1·s)` and `dz/dy = z2·(x1·s) − z1·(x2·s)`. The products in the area, the
-   area, `s` and the four sides times `s` are cut to a float's 24 significant bits. The rest is exact.
-3. The slopes are cut to whole multiples of 2^-27 (2^-11 of a step) for 16-bit Z. For the others it's about 2^-46, too fine to tell.
-   dz/dy is always cut downwards. dz/dx is cut downwards if the edge from the top to the bottom vertex goes right or straight
-   down, and upwards if it goes left.
-4. Z at a pixel is the plane at its centre, cut to the buffer's bits. 32-bit Z keeps 8 bits of the fraction.
+   `s = 1 / (x1·y2 − x2·y1)`, then `dz/dx = z1·(y2·s) − z2·(y1·s)` and `dz/dy = z2·(x1·s) − z1·(x2·s)`. The area, `s` and the
+   four sides times `s` are cut to a float's 24 significant bits.
+3. Each of the four products with z1 or z2 is cut towards zero to whole multiples of 2^-44, before the subtraction.
+4. The step across is kept with its sign changed if the edge from the top to the bottom vertex goes left.
+   16-bit Z uses only the upper of the two registers, so its steps are cut downwards to whole multiples of 2^-27, and dz/dx
+   upwards if that edge goes left.
+5. Z at a pixel is the plane at its centre, cut to the buffer's bits. 32-bit Z keeps 8 bits of the fraction.
 
 If two vertices are equally high, the top one is the first of them and the bottom one the last, in the order of the setup
 engine's three slots. Lists fill them in order. In a fan, a new vertex replaces the older of the last two, so in every
@@ -903,7 +920,72 @@ Neither the order of the vertices nor moving a triangle by whole pixels changes 
 plane can be a step apart, though, unless its slopes are round numbers.
 
 **Other values:** colours, specular colour, fog and Z are linear on the screen; only texture coordinates follow the perspective.
-Exact arithmetic gives the card's colour in 99.9% of all channels, and is one level off in the rest.
+
+### How colours are interpolated **[H]**
+
+From pcipoke `rage128_3d_interp.py` (run 20261228-121444), which reads the interpolators back after single triangles. These
+rules give every step of 417 triangles, every value read from 207 of them, and every pixel of 64 pictures. They're the same for red, green, blue, alpha,
+specular colour and the fog factor.
+
+1. The vertices' colours are whole levels, 0 to 255.
+2. The steps are worked out as for Z, with the same `s` and sides times `s`. The four products are cut towards zero to whole
+   multiples of 1/4096 level. The difference counts modulo 8192 levels.
+3. The way from the vertex to a pixel's centre is counted in sixteenths of a pixel, *n*. From the top vertex to the first
+   centre on or below it, *n* is 0 to 15. Along the row it's the same, in the direction the row is drawn: from the edge between
+   the top and the bottom vertex to the middle one. Going left with a vertex right above or below a centre, *n* is 16 instead of
+   0, unless that edge goes left.
+4. That part of a step is `(step >> 2)·(n >> 2) + (step >> 4)·(n & 3)`, with the step's sign for the direction and the shifts
+   cutting downwards. The one down and the one across are added separately. From there on whole steps are added.
+5. The level is the value without its fraction, modulo 512: 0–255 as it is, 256–383 gives 255 and 384–511 gives 0.
+
+### How texture coordinates are interpolated **[H]**
+
+From pcipoke `rage128_3d_interp.py`, runs 20261228-123144, -123205 and -124119. No readable register shows these, so they were
+read through a 1024x1024 texture whose texels hold their place, with coordinates so large that every bit shows. The rules give
+the texel of all 157,000 pixels tried, with coordinates below 2^24 texels. With them, a frame of Chess drawn by the
+emulation is the same as the card's in every pixel.
+
+1. *S·Q*, *T·Q* and *Q* are interpolated, each on its own. The setup engine multiplies S and T by Q, unless
+   TEXTURE_ST_DIRECT says that they come multiplied.
+2. Each gets the power of two just above the largest of its three vertices' values. The vertices are cut to 24 bits below that.
+3. The steps are worked out as for colours, with 27 bits. So is the way to the first pixel's centre, but bit by bit: for each
+   bit of *n*, `(step · bit) >> 4`. The step across has the sign described under Z, and is subtracted if the row is drawn
+   against that edge's direction.
+4. *Q* is scaled to have a leading 1. The next 8 bits pick an entry in a table and the 10 after them are a place *p* on the
+   line to the next entry: `1/Q = (value · 1024 + 512 − (entry & 1) − fall · p) >> 10`, in 2^-18. In even entries *p* is at
+   least 1. The rest of Q is dropped. The table is in [reciprocal.csv](reciprocal.csv). 1/Q for a Q of 1 is 1 − 2^-18.
+5. *S·Q* is cut to 18 bits, multiplied by 1/Q and cut to 18 bits again. Negative values have all their bits inverted before the
+   multiplication and after it.
+
+What a *Q* of 0 or less does isn't known.
+
+### The setup engine's registers **[H]**
+
+They keep the last triangle's values and can be read. Nothing is known to write them, but for Mac OS X's OpenGL and Windows XP's
+GDI, which use 0x1A40–0x1A9C for gradients.
+
+| Address         | Content                                                                                                 |
+|-----------------|---------------------------------------------------------------------------------------------------------|
+| 0x1A40–0x1A9C   | Steps across and down and value of each colour channel, 12 bits of fraction above 4 unused ones         |
+| 0x1AA0 / 0x1AA4 | Z's step across, high and low dword, in units of 2^-59 (the low 15 bits read 0)                         |
+| 0x1AA8 / 0x1AAC | Z's step down                                                                                           |
+| 0x1AB0 / 0x1AB4 | Z's value, the same units (the low 27 bits read 0)                                                      |
+| 0x1B00          | First vertex: S (float)                                                                                 |
+| 0x1B04          | T                                                                                                       |
+| 0x1B08          | RHW                                                                                                     |
+| 0x1B0C          | Specular colour, with the fog factor in the top byte                                                    |
+| 0x1B10          | Z (float)                                                                                               |
+| 0x1B14          | Colour, ARGB                                                                                            |
+| 0x1B18          | X in bits 31:16 and Y in 15:0, in sixteenths of a pixel                                                 |
+| 0x1B1C          | The triangle's area, twice over (float)                                                                 |
+| 0x1B20–0x1B3C   | Second vertex                                                                                           |
+| 0x1B40–0x1B5C   | Third vertex                                                                                            |
+| 0x1B60–0x1B68   | The three vertices' second RHW                                                                          |
+| 0x1B6C–0x1BC0   | The same vertices again by field: S, T and RHW of each, specular colours, Z, colours, X and Y, the area |
+| 0x1BE8–0x1BFC   | S2 and T2 of the three vertices                                                                         |
+
+A step across has its sign changed if the edge from the top to the bottom vertex goes left. The values are those of the last row
+drawn, at the pixel beside that edge.
 
 ## Timing **[H]**
 
@@ -934,7 +1016,7 @@ dithering or the alpha mask on: they cost nothing. Slower are, in Mpixels/s for 
 - Colour factors need a clock for every pixel instead of every two.
 - Tiled and linear textures and Z buffers hardly differ.
 
-**2D**, 640x480: clears 717 Mpixels/s at 16 bpp and 360 at 32 (1.44 GB/s), a quarter less into a tiled surface; copies
+**2D**, 640x480 (more in "Timing" in [2d-engine.md](2d-engine.md)): clears 717 Mpixels/s at 16 bpp and 360 at 32 (1.44 GB/s), a quarter less into a tiled surface; copies
 336 and 169; the scaler 180, whether doubling or not, and 144 to 160 with its filter.
 
 **Triangles:** at least 30 clocks each (0.33 us) solid, 36 Gouraud, 67 (0.74 us) with texture, Z and fog, at 11 dwords a

@@ -91,7 +91,7 @@ Stalls the engine until **all** the selected conditions hold (AND).
 | 11 | OV0_FLIP |
 
 Values seen from drivers: 0x1, 0x2, 0x4, 0x8 and 0x400, plus bit 31 for the
-CRTC2 versions **[D]**. The emulation stalls on bits 0–3 and 10.
+CRTC2 versions **[D]**. The emulation stalls on bits 0–3, 7 and 10.
 
 On the card **[H]**, the same for writes through the CCE and direct ones:
 
@@ -109,6 +109,7 @@ On the card **[H]**, the same for writes through the CCE and direct ones:
   raster bit, that has to hold in a line after the flip.
 - Bit 10 waits until as many entries as the count are in the command FIFO behind it.
   A count above 64 never finishes.
+- Bit 7 waits for GUI DMA through 0x0A50, and bits 4, 5, 6, 8 and 9 don't.
 - None of the other bits stalled with bus mastering and the overlay off. Bits 12–19
   and 27–31 read back 0, so bit 31 does nothing on this card.
 - A wait that can't finish ends when the window is moved so that it can, or with a
@@ -990,71 +991,206 @@ Not measured: sub-pixel starts with non-zero error terms, BRES_SIGN on
 left-going edges, ROPs, brushes, write mask, colour compare, scissors and
 other depths, and drawing through the 0x1780–0x1794 set.
 
-## Scaler registers (direct, non-CCE)
+## Scaler registers
 
 A scaled copy from a texture-format source into the 2D destination. It starts
 when `SCALE_DST_HEIGHT_WIDTH` is written.
 
-**Mac OS X draws its 32-bit ARGB cursor this way** **[D]**: blended, with
+The CCE's SCALING packets are the same thing: the microcode writes their 11 dwords to
+0x1CA0, 0x1C9C, 0x1A08, 0x1A20, 0x1998, 0x199C, 0x19D8, 0x19A0, 0x19A4, 0x19B0 and
+0x19B4 **[D]**. It never writes 0x1994, 0x19A8 or 0x19AC.
+
+**Mac OS X draws its 32-bit ARGB cursor with these registers** **[D]**: blended, with
 MISC_3D_STATE_CNTL_REG = 0x0054_0100 (source alpha / inverse source alpha),
 and clipped to the cursor rectangle with SC_TOP_LEFT_C / SC_BOTTOM_RIGHT_C.
 
-| Register | Notes |
-|----------|-------|
-| `SCALE_SRC_HEIGHT_WIDTH` 0x1994 | H in 29:16, W in 13:0 |
-| `SCALE_OFFSET_0` 0x1998 | Source address |
-| `SCALE_PITCH` 0x199C | Units of 8 texels **[A]** |
-| `SCALE_X_INC` 0x19A0, `SCALE_Y_INC` 0x19A4 | 16.16 |
-| `SCALE_HACC` 0x19A8, `SCALE_VACC` 0x19AC | 16.16 start accumulators |
-| `SCALE_DST_X_Y` 0x19B0 | X in 31:16, Y in 15:0 |
-| `SCALE_DST_HEIGHT_WIDTH` 0x19B4 | Trigger |
-| 0x1A20 | Source datatype (texture format codes). Name assumed: SCALE_3D_DATATYPE **[A]** |
+Measured with pcipoke `rage128_2d_scaler.py`, runs 20261228-081447, -082859 and -083616. The rules below
+give every pixel of them, but for error diffusion **[H]**.
 
-The destination format comes from DP_GUI_MASTER_CNTL_C. Blending happens only
-when MISC_3D_STATE_CNTL_REG sets a blend function **[A]**.
+| Register                                 | Bits that read back | Notes                                                                                                                                                                                                               |
+|------------------------------------------|---------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `SCALE_SRC_HEIGHT_WIDTH` 0x1994          | 0x07FF_0FFF         | Where the source ends: height in 26:16, width in 11:0. 0: no end                                                                                                                                                    |
+| `SCALE_OFFSET_0` 0x1998                  | 0x03FF_FFFF         | PRIM_TEX_0_OFFSET_C without its tile bits, which writing this clears. Any texel's address                                                                                                                           |
+| `SCALE_PITCH` 0x199C                     | 0xC01F_01FF         | 8:0 in units of 8 texels. 20:17 pick another offset register: 1 PRIM_TEX_1_OFFSET_C, 11 SEC_TEX_0. 31:30 multiply it by 2 (1) or 4 (2), and 3 does nothing, but 0x19D8 overwrites them                              |
+| `SCALE_X_INC` 0x19A0, `_Y_INC` 0x19A4    | all                 | Signed 16.16, low bits included                                                                                                                                                                                     |
+| `SCALE_HACC` 0x19A8, `SCALE_VACC` 0x19AC | 0x0FFF_FFFF         | Where the walk starts, 12.16                                                                                                                                                                                        |
+| `SCALE_DST_X_Y` 0x19B0                   | none                | X in 31:16, Y in 15:0. Sets DST_X and DST_Y                                                                                                                                                                         |
+| `SCALE_DST_HEIGHT_WIDTH` 0x19B4          | none                | Trigger. A width or height of 0 draws nothing                                                                                                                                                                       |
+| 0x19D8 (no known name)                   | 0x3000_0000         | Writes both accumulators, in half texels: X in 12:0, Y in 27:16. 31:30 go to SCALE_PITCH, 29:28 to TEX_CNTL bits 22 and 5. Bit 28 hangs the engine                                                                  |
+| `PRIM_TEXTURE_COMBINE_CNTL_C` as 0x1A08  | 0x0E3F_FCFF         | The same register as 0x1CB4. Function 0 passes the texel on                                                                                                                                                         |
+| `SCALE_3D_DATATYPE` 0x1A20               | 0xC3FF_03FF         | Source datatype (texture format codes) in 3:0, the palette's format in 9:8 (0 RGB565, 1 ARGB1555, 2 ARGB4444). 9:0 are PRIM_TEX_CNTL_C 25:16, and 25:16 are SEC_TEX_CNTL_C 25:16. 31:30 are probably CLR_CMP_FCN_3D |
 
-The CCE SCALING packets carry their own 11-dword scaler block instead (see the
-CCE notes).
+**It's the 3D engine's texture unit walking a rectangle.** Texel formats, filter weights,
+blending, the alpha test, the 3D colour key, the alpha mask and dithering work as in
+[3d-engine.md](3d-engine.md), with the same bits:
 
-## Bus-master GUI DMA (VRAM → system memory)
+- MISC_3D_STATE_CNTL_REG SCALE_3D_FN has to be 1. Bit 10 switches the filter off.
+- **Alpha is 0xFF** unless SCALE_3D_CNTL bit 30 is set.
+- **Blending needs TEX_CNTL_C bit 9.** So the cursor's alpha only works with both bits set.
+  Mac OS X sets SCALE_3D_CNTL to 0xC000_0002, and writes the enable bit to **TEX_CNTL (0x1800)**: 0x300,
+  after a TEX_CNTL_C of 0x0080_0000, which only flushes **[D]**. 0x1800 is TEX_CNTL_C by another address, and
+  what's written last to either counts (`r128_scaler_cursor` and `r128_scaler_regs`, runs 20261228-094320 and
+  -094326) **[H]**. An emulation that ignores it draws a black 32×32 box around the beachball.
 
-The register names follow r128_reg.h; the details are from Mac OS X **[D]**.
+**The walk**
 
-Mac OS X copies surfaces from VRAM to system memory with a table of 16-byte
-little-endian descriptors:
+- Pixel *i* shows texel `(HACC + i·X_INC) >> 16`, and rows likewise, in 28 bits (27 for rows). The last write
+  to 0x19D8 or the accumulators counts.
+- The position is unsigned and stops at the last texel. Left of or above the source it's a large
+  number, so that shows the last texel too, not the first.
+- It goes on under scissors and left of and above the surface.
+- A second rectangle starts from the same texel again, unless the accumulators are written.
+- Bottom to top works. **Right to left hangs the engine.**
 
-| Dword | Contents |
-|-------|----------|
-| 0 | Frame buffer offset |
-| 1 | System memory (bus) address |
-| 2 | Command: byte count in 20:0, 0x2800_0000 seen in the upper bits, bit 31 = end of list |
-| 3 | Status |
+**The filter** has the textures' formula and 4-bit weights. It also **depends on the wrap mode for T that
+3D drawing left behind**: with PRIM_TEX_CNTL_C bits 12:11 = 3 (border), wherever the vertical fraction is a half
+or more, the upper row's texels are PRIM_TEXTURE_BORDER_COLOR_C. That's so in the whole picture, not
+only at its edge, and the border colour's own alpha counts. SCALING packets don't write those registers, and are
+affected in the same way. The other wrap modes, the wrap mode for S and the filter fields there do nothing, nor do
+TEX_SIZE_PITCH_C and CONSTANT_COLOR_C.
 
-Sequence: wait for `BM_QUEUE_STATUS` 0x0A10 bit 27 (busy) to clear. Write the
-table address with bit 0 set to **0x0A50** (called BM_GUI_TABLE here; the name
-is unconfirmed). Wait again.
+**Tiled sources** only work through the 3D engine's registers: PRIM_TEX_0_OFFSET_C bit 31, written after
+SCALE_OFFSET_0, gives the 2D engine's tile layout. So SCALING packets can't have them, whatever the guide says.
 
-The Pro guide **[P]** lists `BM_QUEUE_FREE_STATUS` at 0x0A14 (VIP and video
-capture queue counts, BM_GUI_ACTIVE in bit 30) and `BM_ABORT` at 0x0A88. It
-has no register at 0x0A10 or 0x0A50 and no descriptor format.
+**4:2:2 sources:** the filter blends luma, U and V, each texel with its own pair's chroma. The
+conversion to RGB comes last.
 
-Other command values, and the opposite copy direction, haven't been seen.
+**Destinations**
 
-The guide **[S]** documents the same 16-byte descriptor, with differences:
+- 565, 1555, 4444 and 332 as in 3D: cut, or with ROUND_EN half a step added first (not for alpha,
+  not for 4444), or dithered.
+- 8 bpp (datatype 2) gets the red channel.
+- 24 bpp works, but scissors count bytes there.
 
-| Dword | Contents                                                                                                                                                    |
-|-------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 0     | Frame buffer offset, 23:0                                                                                                                                   |
-| 1     | System memory (physical) address                                                                                                                            |
-| 2     | Byte count in 11:0 (4 KiB at most). Bit 30: don't advance the frame buffer offset (for streaming into one address, such as a register). Bit 31: end of list |
-| 3     | Reserved                                                                                                                                                    |
+**The 2D state:** ROPs, brushes, scissors, the write mask and the destination compare work as for
+blits. The source scissor does nothing. **The source compare can look at the wrong pixel:** if the
+rectangle starts at an odd pixel, pixel X is drawn or not by the colour of pixel X ^ 1. At an even
+one it's right, whatever the depth or the scale. The first column's other pixel is left of the
+rectangle; the end of the row before stands in for it, as in packets. With the filter on, what the first column goes by isn't known.
+The 3D key and the alpha mask are always right.
 
-The source address decides the byte alignment: its bits 1:0 replace the
-destination's. The table must be contiguous and 16-byte aligned. A
-system-to-frame-buffer copy starts by writing the table address ORed with a
-SYSTEM_TRIGGER code (0 for that direction) to BM_SYSTEM_TABLE. The end of the
-list raises BUSMASTER_EOL in GEN_INT_STATUS. The guide gives no address for
-BM_SYSTEM_TABLE and doesn't list the other trigger codes. Mac OS X's bit 0 in
-the table address would fit a trigger code for the other direction, but that
-is a guess.
-`BM_CHUNK_0_VAL` routing applies (GUI DMA sets PM4_RD and GLOBAL force-to-PCI).
+With SCALE_3D_FN 0 the trigger starts an ordinary blit, with 2 or 3 it draws a gradient (next section).
+
+## Gradient rectangles
+
+With SCALE_3D_FN 2 (or 3, which does the same) the source of a 2D rectangle isn't memory but the 3D engine's
+interpolators. ATI's Windows XP driver draws GDI's GradientFill this way, and Mac OS X's OpenGL writes the
+registers for the four channels **[D]**. Measured with pcipoke `rage128_2d_gradient.py`, runs 20261228-095202 and
+-095501; the rules below give every pixel **[H]**.
+
+| Interpolator   | Step across | Step down | Start  | Used              |
+|----------------|-------------|-----------|--------|-------------------|
+| Red            | 0x1A40      | 0x1A44    | 0x1A48 | always            |
+| Green          | 0x1A4C      | 0x1A50    | 0x1A54 | always            |
+| Blue           | 0x1A58      | 0x1A5C    | 0x1A60 | always            |
+| Specular red   | 0x1A64      | 0x1A68    | 0x1A6C | TEX_CNTL_C bit 11 |
+| Specular green | 0x1A70      | 0x1A74    | 0x1A78 | TEX_CNTL_C bit 11 |
+| Specular blue  | 0x1A7C      | 0x1A80    | 0x1A84 | TEX_CNTL_C bit 11 |
+| Alpha          | 0x1A88      | 0x1A8C    | 0x1A90 | always            |
+| Fog factor     | 0x1A94      | 0x1A98    | 0x1A9C | TEX_CNTL_C bit 7  |
+
+Steps read back 0x1FFF_FFF0, starts 0x01FF_FFF0. **While SCALE_3D_FN is 0 writes to them are ignored.**
+
+- **What starts it:** SCALE_DST_HEIGHT_WIDTH, DST_HEIGHT_WIDTH or DST_WIDTH_HEIGHT, if the ROP takes the source and
+  the source is memory. A DP_GUI_MASTER_CNTL without bit 27 clears SCALE_3D_FN, and it's an ordinary blit again.
+- **A pixel:** start + column × step across + row × step down, in 16.16 without the 4 lowest bits. The whole part
+  counts modulo 512: 0-255 as it is, 256-383 gives 255, 384-511 gives 0.
+- **The starts move on** by the rectangle's rows, so the next one continues below it unless they're written again.
+- **After that** come specular colour, fog, the alpha test, blending, rounding or dithering, the ROP and the write mask,
+  as in 3D. The combiner and SETUP_CNTL's colour function do nothing. 8 bpp gets red.
+- **The source compare** has the scaler's fault: in a rectangle that starts at an odd pixel, pixel X goes by X ^ 1. For the
+  first column that's left of the rectangle, and the pixel on its right stands in.
+- **Clipping** doesn't move the gradient.
+- **Right to left** works, with the steps across going left. **Bottom to top** starts two steps down too far, less 0x20.
+- **SETUP_CNTL bit 0** set makes DP_CNTL's direction bits read as 0, so it's drawn right to left and bottom to top. After
+  it's cleared, DP_CNTL has to be written again.
+- **With a texture (TEX_CNTL_C bit 4) the engine hangs.**
+
+The XP driver writes SCALE_3D_CNTL 0x82 (SCALE_3D_FN 2, dithering by the table), a DP_GUI_MASTER_CNTL with bit 27 and ROP 0xCC,
+and the nine registers from 0x1A40 in one go. It leaves alpha as it is.
+
+## Timing **[H]**
+
+Measured with pcipoke `rage128_2d_time.py`, run 20261228-101414, on the card and at the clocks of "Timing" in
+[3d-engine.md](3d-engine.md): the engine at 90 MHz, 128-bit memory at 100. Engine clocks for one of many in a packet:
+
+| Size  | Fill, 32 bpp | Fill, 8 bpp | Copy, 32 bpp | Copy, 8 bpp |
+|-------|--------------|-------------|--------------|-------------|
+| 1x1   | 11           | 11          | 30           | 24          |
+| 8x8   | 32           | 16          | 93           | 81          |
+| 16x16 | 106          | 41          | 250          | 148         |
+| 32x32 | 363          | 170         | 763          | 422         |
+| 64x64 | 1204         | 525         | 2498         | 1047        |
+| 64x8  | 138          | 49          | 363          | 144         |
+| 128x1 | 41           | 16          | 118          | 47          |
+| 8x64  | 311          | 300         | 623          | 548         |
+| 1x64  | 276          | 290         | 623          | 558         |
+
+**By rule**, within 20% for most:
+
+- a fill: bytes / 16, and 3 a row for up to 64 rows, and at least 11. Mono characters by SMALL_TEXT or HOSTDATA_BLT take
+  as long, or a little less.
+- a copy: bytes / 7.5, 7 a row for up to 64 rows, and 20 to start.
+
+| 640x480                                                  | MB/s | Clocks a byte |
+|----------------------------------------------------------|------|---------------|
+| Fill                                                     | 1440 | 1/16          |
+| Fill, tiled                                              | 1062 | 1/12          |
+| Fill with a ROP that reads the destination (invert, XOR) | 585  | 1/6.5         |
+| Copy                                                     | 676  | 1/7.5         |
+| Copy from tiled to linear                                | 590  | 1/6.6         |
+| Copy from linear to tiled                                | 558  | 1/6.2         |
+| Copy from tiled to tiled                                 | 432  | 1/4.8         |
+| Copy with XOR                                            | 402  | 1/4.5         |
+
+- **Pixels hidden by the scissor take as long as shown ones** (three quarters as long for a copy). A fill that is hidden
+  completely takes its full time.
+- Free: mono patterns, the write mask, the colour compare, a solid brush with a copy. Colour patterns cost 22% at 32 bpp,
+  nothing at 8.
+- Source and destination out of step, right to left and bottom to top: 5 to 10% slower.
+- **Lines** (POLYLINE): 16 clocks and 2 a pixel if level, else about 12 and 3.3 a pixel, whatever the depth, dashed or not.
+- **The scaler and gradients:** half a clock a pixel. Blending at 32 bpp takes 0.93, halving the size 1.0 for each pixel
+  drawn.
+- **Between rectangles:** PC_GUI_CTLSTAT costs 70 to 85 clocks after a small fill and 25 to 35 after a small copy, a flush
+  (3) a little less than a purge (0x100). FLUSH_7 costs 10 to 40. A 16x16 window copy as Mac OS X sends it, with its flush, wait
+  and fence, takes 344 clocks (3.8 us) instead of 250.
+
+## Bus-master GUI DMA
+
+Mac OS X copies surfaces from VRAM to system memory with it **[D]**. A table of 16-byte little-endian descriptors says what
+to copy. The address of the table goes to **0x0A50**:
+
+| Bits | Contents |
+|------|----------|
+| 31:4 | The table's bus address, 16-byte aligned |
+| 0    | 1 = VRAM to memory, 0 = memory to VRAM **[H]** |
+
+| Dword | Contents                                |
+|-------|-----------------------------------------|
+| 0     | Frame buffer offset                     |
+| 1     | System memory (bus) address             |
+| 2     | Command, below                          |
+| 3     | Unused: nothing is written back **[H]** |
+
+| Command bits  | Meaning                                                                   |
+|---------------|---------------------------------------------------------------------------|
+| 20:0          | Byte count, 2 MiB − 1 at most **[H]** (the guide has 11:0, 4 KiB **[S]**) |
+| 21–26, 27, 29 | No effect seen **[H]**. Mac OS X sets 27 and 29 **[D]**                   |
+| 28            | **Froze the rig's PCI bus** **[H]**                                       |
+| 30            | The frame buffer offset stays: the same 16 bytes over and over **[H][S]** |
+| 31            | End of the list                                                           |
+
+On the card **[H]** (pcipoke `rage128_bm.py`):
+
+- **Neither address goes through the GART**, whatever BM_CHUNK_0_VAL has.
+- Both addresses and the count can be anything, not only multiples of 4.
+- **BM_QUEUE_STATUS** 0x0A10 reads 0x0080_2222 when idle and 0x0880_1222 meanwhile: bit 27 is busy, and one of bits
+  15:12's two free places in the queue is taken. BM_QUEUE_FREE_STATUS 0x0A14 reads the same as 0x0A10 when idle.
+- The end of the list sets GEN_INT_STATUS bit 16, BUSMASTER_EOL.
+- **WAIT_UNTIL bit 7** waits for it, the manual's BM_VIP3_IDLE, and bit 9, BM_GUI_IDLE, doesn't. So 0x0A50 is probably VIP
+  channel 3, and Mac OS X borrows it.
+- **Speed:** 60 MB/s to memory and 76 MB/s to VRAM (33 MHz PCI, Intel 810). A list of 4 KiB pieces costs 3% more than one of
+  1 MiB.
+
+The Pro guide **[P]** also has `BM_ABORT` at 0x0A88. The guide **[S]** starts a copy to VRAM with BM_SYSTEM_TABLE and a
+SYSTEM_TRIGGER code of 0 in the address, which fits bit 0 above.

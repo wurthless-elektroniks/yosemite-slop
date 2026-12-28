@@ -98,8 +98,8 @@ the window when the raster reaches START and **leaves** it after END **[H]**. So
 |----------|-------|
 | `CRTC_VLINE_CRNT_VLINE` 0x210 | Bits 10:0 are the line that raises the VLINE interrupt (written). Bits 26:16 read the current line **[D]** |
 | `CRTC_CRNT_FRAME` 0x214 | 21-bit frame counter **[D]**. Counts during the last line (V_TOTAL) **[H]** |
-| `CRTC_STATUS` 0x5C | Bit 0 = in vblank now, from late in the last visible line (V_DISP) to the end of the frame **[H]**. Bit 1 = VBLANK_SAVE, sticky, write 1 to clear **[D]** |
-| `SNAPSHOT_VH_COUNTS` 0x240, `SNAPSHOT_F_COUNT` 0x244 | |
+| `CRTC_STATUS` 0x5C | Bit 0 = in vblank now, from late in the last visible line (V_DISP) to the end of the frame **[H]**. Bit 1 = VBLANK_SAVE, sticky, write 1 to clear **[D]**. Bit 2 = odd line, bit 3 = odd frame, changing at line 0 **[H]** |
+| `SNAPSHOT_VH_COUNTS` 0x240, `SNAPSHOT_F_COUNT` 0x244 | Read 0 until a snapshot is taken: they don't follow the raster. Writing all ones to 0x240–0x24C took one, and SNAPSHOT's interrupt status stayed clear **[H]** |
 
 ## Pixel clock (PLL) **[M]**
 
@@ -123,11 +123,16 @@ PLL registers are reached through CLOCK_CNTL_INDEX/DATA (see the PCI notes).
 | 12 | FCP_CNTL |
 | 13 | PLL_TEST_CNTL |
 
-`CLOCK_CNTL_INDEX` bits 9:8 (PPLL_DIV_SEL) choose which PPLL_DIV_n is in use.
+`CLOCK_CNTL_INDEX` bits 9:8 (PPLL_DIV_SEL) choose which PPLL_DIV_n is in use. The card changes
+over when the newly chosen PPLL_DIV_n is written with its update bit (15) set, not before **[H]**.
 
 Post-divider encoding: 0 = /1, 1 = /2, 2 = /4, 3 = /8, 4 = /3, 6 = /6,
-7 = /12 **[M]**. 5 is reserved. The emulation assumes /16, as on later ATI
-parts **[A]**.
+7 = /12 **[M][H]**. 5 is reserved in the manual. On the card it isn't a divider: the pixel clock becomes
+33.4 MHz, close to but not the /6 of code 6 **[H]**. That should be the PCI clock **[A]**. VCLK_SRC_SEL 0 gives exactly
+an eighth of it **[H]**.
+
+PPLL_DIV_n keep bits 18:16 and 10:0. Bit 15, the update bit, reads 0 again soon after it's written. Writes without
+PLL_WR_EN do nothing. There are 32 registers: 0x20–0x3F are the same ones again **[H]**.
 
 ```
 PPllClk = N × ref / M        (VCO)
@@ -153,10 +158,19 @@ Firmware driver sets 640×480 with PPLL_REF_DIV 0x23 and PPLL_DIV_0 0x0003_00EF:
 
 ### PLL control registers at power-on
 
-PPLL_CNTL (02), XPLL_CNTL (0B) and MPLL_CNTL (0E) power up with **0x03 in
-byte 0** **[H]**. In PPLL_CNTL bit 0 is PPLL_RESET and bit 1 PPLL_SLEEP (X.Org
-r128 names) **[D]**; the Mac firmware treats the other two the same way **[D]**. Bits 5:3 of that byte read back as 0 whatever
-is written **[H]**. AGP_PLL_CNTL (10) powers up as 0x0C77_0000 **[H]**.
+| Index                                    | After a reset |
+|------------------------------------------|---------------|
+| 01 CLK_PIN_CNTL                          | 0000_00F7     |
+| 02 PPLL_CNTL, 0B XPLL_CNTL, 0E MPLL_CNTL | 0000_CC03     |
+| 0C XDLL_CNTL                             | 000B_000B     |
+| 10 AGP_PLL_CNTL                          | 0C77_0000     |
+| 12 FCP_CNTL                              | 0000_0404     |
+| 13 PLL_TEST_CNTL                         | 0000_0200     |
+| the others, dividers included            | 0             |
+
+The same after a PCI reset as after power-on **[H]**. In PPLL_CNTL bit 0 is PPLL_RESET and bit 1 PPLL_SLEEP
+(X.Org r128 names) **[D]**; the Mac firmware treats the other two the same way **[D]**. Bits 5:3 of that byte read
+back as 0 whatever is written **[H]**.
 
 The Mac Open Firmware driver starts each PLL with a read-modify-write of byte
 0: clear sleep, wait about 32 ms, then clear reset **[D]**. For AGP_PLL_CNTL it
@@ -261,24 +275,38 @@ Colour keying:
 Key functions: 0 false, 1 true, 4 equal under the mask, 5 not equal. Where the
 combined result is false, the overlay pixel replaces the graphics pixel.
 
-## Interrupts **[M]**
+## Interrupts **[M][H]**
 
 `GEN_INT_CNTL` 0x40 enables. `GEN_INT_STATUS` 0x44 latches; write 1 to clear.
 
 | Bit | Source |
 |-----|--------|
-| 0 | CRTC_VBLANK |
-| 1 | CRTC_VLINE |
-| 2 | CRTC_VSYNC |
+| 0 | CRTC_VBLANK: late in the last visible line (479 at 640×480) **[H]** |
+| 1 | CRTC_VLINE: at the **end** of the line in CRTC_VLINE_CRNT_VLINE **[H]** |
+| 2 | CRTC_VSYNC: at the end of the line in CRTC_V_SYNC_STRT_WID, 11 lines after VBLANK at 640×480 **[H]** |
 | 3 | SNAPSHOT |
 | 16 | BUSMASTER_EOL |
 | 17 | I2C |
 | 18 | MPP_GP |
-| 19 | GUI_IDLE |
+| 19 | GUI_IDLE: whenever the engine is idle **[H]** |
 | 24 | VIPH |
 
 Status bits 8 and 9 show CAP0/CAP1 activity. The card has one interrupt line
 (INTA#).
+
+On the card **[H]** (pcipoke `rage128_power.py`, run 20261228-110908):
+
+- GEN_INT_CNTL keeps bits 0–3, 16–19 and 24.
+- **Status bits latch whether they're enabled or not.** INTA# follows status AND enable: enabling a bit that is
+  already pending asserts it at once.
+- Acknowledged, the CRTC's bits stay clear until the next frame, even in the same line or during the blanking or
+  sync pulse.
+- **GUI_IDLE can only be acknowledged while the engine is busy.** Idle, it's set again at once, and with it enabled
+  INTA# stays asserted. It's set after a reset.
+- VLINE set to the line being displayed comes up at the end of that line. A line past V_TOTAL never does.
+- Byte writes acknowledge only the bits in that byte.
+- CRTC_STATUS bit 1 (VBLANK_SAVE) is a latch of its own: clearing one doesn't clear the other.
+- A GUI soft reset clears none of them.
 
 `GEN_RESET_CNTL` 0xF0 **[M]**:
 

@@ -59,8 +59,9 @@ Writing 0 stops it ("single-stepping mode") **[S]**.
 
 On the card **[H]**:
 
-- **FREERUN is already set after power-up** (the register read 0x400010A1). Mac
-  OS 9 relies on that: it never writes this register **[D]**.
+- **FREERUN is set by a PCI reset and by a GUI soft reset** (after power-up the register read
+  0x400010A1). Mac OS 9 relies on that: it never writes this register **[D]**. A driver that
+  wants the CCE stopped has to write 0 after its soft reset, not only before.
 - PIO modes do need it. With it clear, packets wait in the FIFO with GUI_STAT
   showing busy, and run as soon as it's set. The microengine takes the first two
   dwords out of the FIFO even while stopped.
@@ -219,12 +220,12 @@ Beige G3, Mac OS 9 writes the FIFO at BAR2+0x5000.
 
 | Register | Notes |
 |----------|-------|
-| `PM4_BUFFER_OFFSET` 0x700 | Ring base (card address) |
+| `PM4_BUFFER_OFFSET` 0x700 | Ring base. Keeps bits 24:7: an offset into the GART's window, whether or not the 32 MiB are added **[H]** |
 | `PM4_BUFFER_DL_WPTR` 0x714 | Write pointer, in dwords. Writing it kicks the CCE |
-| `PM4_BUFFER_DL_RPTR` 0x710 | Read pointer, in dwords |
+| `PM4_BUFFER_DL_RPTR` 0x710 | Read pointer, in dwords. With the CCE off it can only be set to 0 **[H]** |
 | `PM4_BUFFER_DL_RPTR_ADDR` 0x70C | Where to write RPTR back after fetching (unless NO_UPDATE) |
 | `PM4_BUFFER_WM_CNTL` 0x708 | Watermarks |
-| `PM4_BUFFER_ADDR` 0x7F0 | Reads OFFSET + RPTR·4 **[A]** |
+| `PM4_BUFFER_ADDR` 0x7F0 | Reads 0, with the ring running too **[H]** |
 
 From the guide **[S]**:
 
@@ -238,6 +239,15 @@ From the guide **[S]**:
   (M/4) << 8 | L/4, where K is how often (in dwords) the read pointer is
   written back. It uses L = 16, M = 8, N = 8 and K = 128.
 - Fetching stops when RPTR reaches WPTR. Equal pointers mean an empty ring.
+
+On the card **[H]** (pcipoke `rage128_bm.py`, as for the rest of the bus mastering below):
+
+- It runs in modes 2, 4, 6 and 8.
+- **Going round the end is broken.** RPTR wraps, but the first dwords after the end are fetched from behind it, not from
+  the start. Linux calls this R128_BROKEN_CCE and copies the ring's first 32 dwords to just after its end **[D]**.
+- The read pointer in memory follows as soon as the ring is empty, whatever K is.
+- **It's written to the address in PM4_BUFFER_DL_RPTR_ADDR as it is**, not through the GART, with or without
+  BM_PTR_FORCE_TO_PCI.
 
 ## Indirect buffers **[D]**
 
@@ -255,17 +265,32 @@ processing a Type 0 packet, and the outer packet's state has to survive it.
 
 Mac OS X gives indirect-buffer addresses as plain GART offsets (masked to 25
 bits). Linux ORs in the 32 MiB GART window base. Taking command-fetch
-addresses as GART offsets either way handles both **[A]**.
+addresses as GART offsets either way handles both, and that's what the card does **[H]**.
+
+On the card **[H]**:
+
+- They work in modes 3, 5, 7 and 15, and from the ring. Any length will do, odd ones and 1 too.
+- Address bit 2 is ignored: it fetches 8 bytes at a time.
+- What's behind the buffer in the FIFO waits for its end. A packet can start in the buffer and go on in the FIFO.
+- A buffer that fires another goes on to its own end first. Then the other runs.
+- With BUS_MASTER_DIS set it waits, busy, and runs once the bit is cleared.
+- INDOFF and INDSIZE written as registers, not in a packet, fire nothing (mode 7).
+- 64 KiB take 890 µs, 74 MB/s, as NOPs or as register writes (33 MHz PCI, Intel 810).
 
 ## Bus-master address translation
 
 Card addresses below 32 MiB are VRAM. Addresses 32–64 MiB are the GART
 window. Command fetch (ring and indirect) always comes from system memory.
 
+**On the Apple PCI card only command fetches go through the PCI GART [H].** 2D and vertices with an address of 32 MiB and
+up use VRAM at that offset less 32 MiB, whatever BM_CHUNK_0_VAL has. A texture there hangs the engine, and a soft reset
+doesn't help. Neither Mac OS tries: with this card both send vertices inline and keep textures in VRAM (seen in Chess,
+Nanosaur and Unreal), with PCI_GART_PAGE bit 0 clear and BM_CHUNK_0_VAL = 0x0040_0000 **[D]**. AGP cards weren't tried.
+
 How each bus-master client reaches system memory **[D]/[A]**:
 
-- **AGP:** `PCI_GART_PAGE` bit 0 set. Bus address = `AGP_BASE` (0x170) +
-  `AGP_APER_OFFSET` (0x178) + offset into the window. The chipset's GART
+- **AGP:** `PCI_GART_PAGE` bit 0 set. Bus address = `AGP_BASE` (0x170, keeps bits
+  31:22 **[H]**) + offset into the window. The chipset's GART
   translates from there.
 - **PCI GART:** `PCI_GART_PAGE` bit 0 clear. `PCI_GART_PAGE` bits 31:12 point
   to a flat table of little-endian dwords, one per 4 KiB page. Each entry is
@@ -276,19 +301,24 @@ How each bus-master client reaches system memory **[D]/[A]**:
   | Bit | Override |
   |-----|----------|
   | 21 | BM_PTR_FORCE_TO_PCI: the RPTR writeback address is a raw bus address. Linux programs it this way for PCI cards |
-  | 22 | BM_PM4_RD_FORCE_TO_PCI: command fetch uses the PCI GART even when AGP is selected. **Mac OS X sets this on PCI cards** |
+  | 22 | BM_PM4_RD_FORCE_TO_PCI: command fetch uses the PCI GART even when AGP is selected. **Both Mac OSes set this on PCI cards.** The PCI card uses its GART without it too, and doesn't with PCI_GART_PAGE bit 0 set **[H]** |
   | 23 | BM_GLOBAL_FORCE_TO_PCI: everything uses the PCI GART. GUI DMA sets this too |
 
 From the guide **[S]**:
 
 - The card's 64 MiB address space is the frame buffer in its first 32 MiB and
   AGP or PCI GART memory in the next 32 MiB. An AGP address is AGP_BASE +
-  (offset − 32 MiB).
+  (offset − 32 MiB). AGP_APER_OFFSET is that 32 MiB: it always reads 0x0200_0000 **[H]**.
 - The PCI GART table is 32 KiB (8192 entries), 4 KiB aligned. It maps up to
-  32 MiB on AGP cards but **only 4 MiB on PCI cards**.
+  32 MiB on AGP cards but **only 4 MiB on PCI cards**. On the Apple PCI card command
+  fetches reach all 32 MiB **[H]**.
 - An AGP card must write PCI_GART_PAGE bit 0 = 1 at start-up to turn the PCI
   GART off. To force the PCI GART on an AGP card, set all three
   BM_CHUNK_0_VAL force-to-PCI bits.
+
+**The card keeps the last page's translation [H]**, one for command fetches, until it fetches from another page. Writing
+PCI_GART_PAGE, a soft reset or switching bus mastering off and on don't drop it. After changing an entry, fetch from another
+page first. An entry's low 12 bits are ignored.
 
 The CPU can only rewrite GART entries between command buffers. So caching
 translations for the length of one buffer or primitive is safe.
@@ -432,19 +462,19 @@ OS 9 paint packets **[D]** and holds for every mono size **[H]**.
 
 Eleven dwords, after 86Box, with the guide's descriptions:
 
-| #   | Contents                                                                                                                                                                                                    |
-|-----|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 0   | MISC_3D_STATE_CNTL_REG. SCALE_3D_FN = 1 scales. Bit 10 replicates pixels instead of filtering; it works, but reads back 0 **[H]**. Bits 23:16 are the blend functions                                       |
-| 1   | TEX_CNTL_C. Bit 7 fog, 8 dither, 9 alpha blending, 10 alpha test **[S]**                                                                                                                                    |
-| 2   | PRIMARY_TEXTURE_COMBINE_CNTL **[S]** (the emulation ignores it)                                                                                                                                             |
-| 3   | Source datatype (texture format codes) in 3:0, palette select in 7:4 **[S]**                                                                                                                                |
-| 4   | Source offset in 25:0, tiling mode in 31:30 (0 linear, 1 tiled by the application, 2/3 tiled surface) **[S]**                                                                                               |
-| 5   | Source pitch, in units of 8 pixels, in bits 8:0. Bits 20:17 pick which TEX_n_OFFSET (0–10) or SEC_TEX_n_OFFSET (11–15) supplies the source and should be 0. Bits 31:30 multiply the pitch by 2 or 4 **[S]** |
-| 6   | Source start in **half pixels**, Y in 29:16, X in 13:0 **[8]**, **[H]**. The microcode writes it to 0x19D8, which reads back 0. The guide: reserved, write 0                                                |
-| 7   | X increment, 4.12, in bits 19:4                                                                                                                                                                             |
-| 8   | Y increment, 4.12, in bits 19:4                                                                                                                                                                             |
-| 9   | (dst_x << 16) \| dst_y, 14-bit signed                                                                                                                                                                       |
-| 10  | (height << 16) \| width                                                                                                                                                                                     |
+| #  | Contents                                                                                                                                                                                                                                                                     |
+|----|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 0  | MISC_3D_STATE_CNTL_REG. SCALE_3D_FN = 1 scales. Bit 10 replicates pixels instead of filtering; it works, but reads back 0 **[H]**. Bits 23:16 are the blend functions                                                                                                        |
+| 1  | TEX_CNTL_C. Bit 7 fog, 8 dither, 9 alpha blending, 10 alpha test **[S]**                                                                                                                                                                                                     |
+| 2  | PRIMARY_TEXTURE_COMBINE_CNTL **[S]**, written to 0x1A08, which is PRIM_TEXTURE_COMBINE_CNTL_C. Function 0 passes the texel on, reserved ones give 0 **[H]**                                                                                                                  |
+| 3  | Source datatype (texture format codes) in 3:0, palette select in 7:4 **[S]**. The palette's format in 9:8 **[H]**                                                                                                                                                            |
+| 4  | Source offset in 25:0, tiling mode in 31:30 (0 linear, 1 tiled by the application, 2/3 tiled surface) **[S]**. On the card these do nothing **[H]**                                                                                                                          |
+| 5  | Source pitch, in units of 8 pixels, in bits 8:0. Bits 20:17 pick which TEX_n_OFFSET (0–10) or SEC_TEX_n_OFFSET (11–15) supplies the source **[S][H]** and should be 0. Bits 31:30 multiply the pitch by 2 or 4 **[S]**, but dword 6 overwrites them **[H]**                  |
+| 6  | Source start in **half pixels**, Y in 27:16, X in 12:0 **[H]**. Bits 31:30 replace dword 5's: 1 doubles the pitch, 2 quadruples it. Bit 28 hangs the engine. The microcode writes it to 0x19D8, another way to write SCALE_HACC and SCALE_VACC. The guide: reserved, write 0 |
+| 7  | X increment, signed 16.16 **[H]**. The guide has 4.12, in bits 19:4                                                                                                                                                                                                          |
+| 8  | Y increment, the same                                                                                                                                                                                                                                                        |
+| 9  | (dst_x << 16) \| dst_y, 14-bit signed                                                                                                                                                                                                                                        |
+| 10 | (height << 16) \| width                                                                                                                                                                                                                                                      |
 
 TRANS_SCALING puts CLR_CMP_CNTL and the source and destination reference
 colours in front of these eleven **[S]**.
@@ -454,17 +484,22 @@ GMC header, as for a blit.
 
 On the card **[H]**, with 32 bpp source and destination:
 
-- Alpha comes out as 0xFF, even in a 1:1 copy.
+- Alpha comes out as 0xFF, even in a 1:1 copy, unless SCALE_3D_CNTL bit 30 is set.
 - Replicating takes the texel at (start × ½ + i × increment), rounded down.
-- Filtering weighs the four texels and rounds once at the end (checked at ×2 only).
+- Filtering is the textures', unless 3D drawing left T's wrap mode at border (see below).
 - TRANS_SCALING compares the key after alpha is replaced, so the key needs alpha 0xFF.
   It also **compares the wrong pixel**: whether pixel X is drawn depends on the colour of
   pixel X ^ 1, the other one of its aligned pair on the destination. If that's left of
-  the rectangle, the row before supplies it. Only seen at 1:1 and 32 bpp; TRANS_BITBLT
-  compares the right pixel.
+  the rectangle, the row before supplies it. That's so at every depth and scale, but only if the
+  rectangle starts at an odd pixel; at an even one it compares the right one. TRANS_BITBLT always does.
 - 8 bpp sources work with a palette from LOAD_PALETTE. 4 bpp ones (datatype 1) aren't
   packed: each texel takes a byte, and its low nibble is the index. The pitch counts
   bytes to match.
+
+The same registers can be written directly, which tells more about how the scaler works: see
+"Scaler registers" in [2d-engine.md](2d-engine.md). The packet leaves SCALE_SRC_HEIGHT_WIDTH as it
+is, and that's where the source ends, if it isn't 0. It leaves PRIM_TEX_CNTL_C as it is too, but for the
+datatype. If that has wrap mode 3 (border) for T, the border colour gets into the filtered picture.
 
 The Mac OS 9 driver leaves the colour compare enabled after a TRANS_BITBLT, so
 a following SCALING inherits it **[D]**.
