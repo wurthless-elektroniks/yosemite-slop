@@ -37,6 +37,9 @@ is the same register **[H]**, and SETUP_CNTL later on.
 - **86Box [8]:** bit 0 of the pitch is ignored.
 - **Real card [H]:** Mac OS X's Chess draws cleanly with Z_PITCH_C = 0x2F,
   which only works if the pitch is 47 × 8. Settled in favour of using bit 0.
+- **Measured [H]:** linear Z at pitches 4 to 7, 80 and 81 has rows exactly that many
+  units of 8 pixels apart, with 16-bit and 24-bit Z (pcipoke `rage128_3d_depth.py`,
+  `r128_depth_pitch`, run 20261227-202758).
 
 How many bits the field has isn't known. The emulation takes 10, like the
 DST_PITCH_OFFSET pitch field.
@@ -365,8 +368,10 @@ pcipoke `rage128_3d_tri.py`, with the Mac microcode, at 32 bpp. Details in
 - **SCALE_3D_CNTL and MISC_3D_STATE_CNTL_REG** share their fields.
 - **Write protection (was checklist 10):** only SOLID_COLOR, WINDOW_XY_OFFSET and the
   fog table.
-- **As assumed:** the vertex formats, culling, flat-shading vertex, strips and fans, texture
-  mapping and perspective, and the mip slot order.
+- **As assumed:** the vertex formats, culling, strips and fans, texture mapping and
+  perspective, and the mip slot order.
+- **Flat shading by the first vertex** is Direct3D's: *v[i]* in a strip, *v[i + 1]* in a fan.
+  86Box and the emulation took others.
 
 ## Settled on a real card: textures (2026-12-27)
 

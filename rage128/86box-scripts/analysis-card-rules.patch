@@ -1,0 +1,475 @@
+analysis-card-rules.patch: the rules measured on a RAGE 128 GL (1002:5245) in 86Box's Rage 128 3D engine, behind switches.
+Analysis only: written to find out which rule accounts for which difference, not as a change for 86Box (see ../86box-report-2026-12-27.md).
+It covers the interpreter in vid_ati_rage128_3d.c, with one render thread; not the recompilers and not the GPU renderer.
+Base: 86Box dc47c5cb0 (master, 2026-12-27)
+
+RULES=0 (or unset): 86Box as it is. RULES=0xfbf: every rule in the report. A cleared bit keeps 86Box's behaviour for that rule:
+  0x1 widening of 16-bit colours; 0x2 bilinear filter; 0x4 mip levels; 0x8 whole numbers in the combiners, the blender and the vertices' colours; 0x10 dithering, with diffusion;
+  0x20 Z and stencil obey the plane mask; 0x40 the alpha mask, TEX_CNTL_C bit 13 (only for captures from a Mac); 0x80 colour key; 0x100 specular light and fog; 0x200 wrap mode 3;
+  0x400 flat shading of strips and fans, solid shading; 0x800 16-bit palettes.
+
+--- a/src/video/vid_ati_rage128_3d.c
++++ b/src/video/vid_ati_rage128_3d.c
+@@ -51,6 +51,18 @@
+ #include <86box/vid_ati_rage128.h>
+ #include <86box/vid_ati_rage128_regs.h>
+ 
++/* The card's rules (RAGE 128 GL, 1002:5245 rev 00), one bit of RULES each. */
++enum { R_WIDEN = 1, R_FILTER = 2, R_LEVEL = 4, R_ARITH = 8, R_DITHER = 16, R_ZMASK = 32, R_AMASK = 64, R_KEY = 128, R_FOG = 256, R_CLAMP = 512, R_SHADE = 1024, R_PALETTE = 2048 };
++static unsigned rules_v; static int rules_known;
++#define RULE(x) ((rules_known ? rules_v : (rules_known = 1, rules_v = getenv("RULES") ? strtoul(getenv("RULES"), 0, 0) : 0)) & (x))
++static inline int  ch8(float v) { return (int) lrintf(v * 255.0f); }                 /* the card's channels are whole numbers, 255 for 1 */
++static inline int  c255(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
++static inline int  mulc(int a, int b) { return (a * (b + 1)) >> 8; }
++static inline int  blendw(int a, int b, int w) { return b + (((a - b) * (w ? w + 1 : 0) + 128) >> 8); }
++static uint32_t    dither_err[2][3], pal_how, solid_color; static int d3d_first;     /* which slot has the first vertex, for flat shading */
++static uint32_t rep5(uint32_t v) { v &= 31; return v << 3 | v >> 2; }
++static uint32_t rep6(uint32_t v) { v &= 63; return v << 2 | v >> 4; }
++
+ void
+ rage128_3d_reset(rage128_t *dev)
+ {
+@@ -255,10 +267,17 @@
+            driver streams 256 entries in a row. The RRG has no page for
+            these registers; the offsets come from captured Windows 98
+            Direct3D traffic (see vid_ati_rage128_regs.h). */
++        case 0x1bc8: solid_color = val; return RULE(R_SHADE) != 0;
+         case RAGE128_TEX_PALETTE_INDEX:
+-            dev->tex_pal_wr_index = val & 0xff;
++            dev->tex_pal_wr_index = val & 0xff; pal_how = val >> 12 & 3;
+             return 1;
+         case RAGE128_TEX_PALETTE_DATA:
++            if (RULE(R_PALETTE)) {
++                if (pal_how == 1) val = (val >> 8 & 0xf800) | (val >> 5 & 0x7e0) | (val >> 3 & 31);
++                else if (pal_how == 2) val = (val >> 16 & 0x8000) | (val >> 9 & 0x7c00) | (val >> 6 & 0x3e0) | (val >> 3 & 31);
++                else if (pal_how == 3) val = (val >> 16 & 0xf000) | (val >> 12 & 0xf00) | (val >> 8 & 0xf0) | (val >> 4 & 15);
++                val &= 0xffff;
++            }
+             dev->t3d.tex_palette[dev->tex_pal_wr_index & 0xff] = 0xff000000u | (val & 0x00ffffffu);
+             dev->tex_pal_wr_index++;
+             dev->tex_pal_gen++;
+@@ -320,6 +339,8 @@
+ 
+ /* r3d_vtx_t lives in vid_ati_rage128.h (shared with the raster module). */
+ 
++static uint32_t vcol(float v) { uint32_t n = (uint32_t) (v * 256.0f); return RULE(R_ARITH) ? (n > 255 ? 255 : n) : (uint32_t) (v * 255.0f + 0.5f); }
++
+ /* Decode one vertex. The fields VC_FORMAT selects appear in the fixed
+    order of the FTLVERTEX table (SDK: Table F-45, pp. F-51-F-53 /
+    PDF 341-343). The caller guarantees that stride dwords are present. */
+@@ -368,10 +389,10 @@
+         fg         = (fg > 0.0f) ? (fg > 1.0f ? 1.0f : fg) : 0.0f;
+         fr         = (fr > 0.0f) ? (fr > 1.0f ? 1.0f : fr) : 0.0f;
+         fa         = (fa > 0.0f) ? (fa > 1.0f ? 1.0f : fa) : 0.0f;
+-        cb         = (uint32_t) (fb * 255.0f + 0.5f);
+-        cg         = (uint32_t) (fg * 255.0f + 0.5f);
+-        cr         = (uint32_t) (fr * 255.0f + 0.5f);
+-        ca         = (uint32_t) (fa * 255.0f + 0.5f);
++        cb         = vcol(fb);
++        cg         = vcol(fg);
++        cr         = vcol(fr);
++        ca         = vcol(fa);
+         v->diffuse = (ca << 24) | (cr << 16) | (cg << 8) | cb;
+     }
+     if (fmt & RAGE128_VCF_DIFFUSE_ARGB)
+@@ -388,9 +409,9 @@
+         sb      = (sb > 0.0f) ? (sb > 1.0f ? 1.0f : sb) : 0.0f; /* NaN -> 0, as diffuse */
+         sg      = (sg > 0.0f) ? (sg > 1.0f ? 1.0f : sg) : 0.0f;
+         sr      = (sr > 0.0f) ? (sr > 1.0f ? 1.0f : sr) : 0.0f;
+-        cb      = (uint32_t) (sb * 255.0f + 0.5f);
+-        cg      = (uint32_t) (sg * 255.0f + 0.5f);
+-        cr      = (uint32_t) (sr * 255.0f + 0.5f);
++        cb      = vcol(sb);
++        cg      = vcol(sg);
++        cr      = vcol(sr);
+         v->spec = (v->spec & 0xff000000u) | (cr << 16) | (cg << 8) | cb;
+     }
+     if (fmt & RAGE128_VCF_SPEC_F) {
+@@ -401,7 +422,7 @@
+         memcpy(&ff, &d[i++], 4);
+         ff      = (ff > 0.0f) ? (ff > 1.0f ? 1.0f : ff) : 0.0f; /* NaN -> 0, as diffuse */
+         v->spec = (v->spec & 0x00ffffffu)
+-            | ((uint32_t) (ff * 255.0f + 0.5f) << 24);
++            | (vcol(ff) << 24);
+     }
+     if (fmt & RAGE128_VCF_SPEC_FRGB)
+         v->spec = d[i++];
+@@ -496,6 +517,7 @@
+ static inline uint32_t
+ r3d_argb1555_to_argb(uint32_t v)
+ {
++    if (RULE(R_WIDEN)) return ((v & 0x8000) ? 0xff000000 : 0) | rep5(v >> 10) << 16 | rep5(v >> 5) << 8 | rep5(v);
+     return ((v & 0x8000) ? 0xff000000 : 0)
+         | ((v & 0x7c00) << 9) | ((v & 0x03e0) << 6) | ((v & 0x001f) << 3);
+ }
+@@ -503,12 +525,14 @@
+ static inline uint32_t
+ r3d_rgb565_to_rgb(uint32_t v)
+ {
++    if (RULE(R_WIDEN)) return rep5(v >> 11) << 16 | rep6(v >> 5) << 8 | rep5(v);
+     return ((v & 0xf800) << 8) | ((v & 0x07e0) << 5) | ((v & 0x001f) << 3);
+ }
+ 
+ static inline uint32_t
+ r3d_argb4444_to_argb(uint32_t v)
+ {
++    if (RULE(R_WIDEN)) return ((v & 0xf000) << 12 | (v & 0xf00) << 8 | (v & 0xf0) << 4 | (v & 15)) * 17;
+     return ((v & 0xf000) << 16) | ((v & 0x0f00) << 12)
+         | ((v & 0x00f0) << 8) | ((v & 0x000f) << 4);
+ }
+@@ -917,6 +941,7 @@
+                    16 bpp decodes. */
+             p     = &texbase[(base + R3D_TOFF((uint32_t) u, lw)) & mask];
+             texel = *p;
++            if (RULE(R_WIDEN)) { uint32_t a = texel >> 5, b = texel >> 2 & 7, c = texel & 3; return 0xff000000 | (a << 5 | a << 2 | a >> 1) << 16 | (b << 5 | b << 2 | b >> 1) << 8 | c * 85; }
+             return 0xff000000 | ((texel & 0xe0) << 16) | ((texel & 0x1c) << 11) | ((texel & 0x03) << 6);
+         case 8: /* Y8 gray scale: the intensity in R, G and B, opaque. */
+             p     = &texbase[(base + R3D_TOFF((uint32_t) u, lw)) & mask];
+@@ -1219,6 +1244,23 @@
+     return ((ag & 0x00ff00ffu) << 8) | (rb & 0x00ff00ffu);
+ }
+ 
++static uint32_t pal16(uint32_t v, uint32_t f)      /* a palette entry has 16 bits, in the texture's format */
++{
++    v &= 0xffff;
++    if (f == 0) return 0xff000000 | rep5(v >> 11) << 16 | rep6(v >> 5) << 8 | rep5(v);
++    if (f == 1) return ((v & 0x8000) ? 0xff000000 : 0) | rep5(v >> 10) << 16 | rep5(v >> 5) << 8 | rep5(v);
++    if (f == 2) return ((v & 0xf000) << 12 | (v & 0xf00) << 8 | (v & 0xf0) << 4 | (v & 15)) * 17;
++    return 0xff000000 | pal16(v, 1) | pal16(v, 2);
++}
++
++static _Thread_local int r3d_dead;    /* the key or the alpha mask leaves the pixel out */
++static uint32_t r3d_raw(const uint8_t *b, uint32_t base, uint32_t mask, uint32_t lw, uint32_t tiled, uint32_t dt, int u, int v)
++{
++    uint32_t n = (dt == 6 || dt == 14) ? 4 : (dt == 1 || dt == 2 || (dt >= 7 && dt <= 9)) ? 1 : 2, o = tiled ? r128_tile_off(u * n, v, lw * n) : (v * lw + u) * n, r = 0;
++    for (uint32_t k = 0; k < n; k++) r |= (uint32_t) b[(base + o + k) & mask] << 8 * k;
++    return r;
++}
++
+ /* Sample one mip level of stage `st` at normalized (s, t) with nearest
+    or bilinear filtering; returns ARGB8888. If nearest is not NULL it
+    receives the nearest texel, which the chroma key compares before
+@@ -1244,6 +1286,33 @@
+        or for the chroma-key compare (nearest != NULL). A bilinear fetch
+        with no chroma key skips it, which saves a fifth texel read per
+        pixel and changes no output. */
++    if (RULE(R_FILTER | R_AMASK | R_KEY | R_CLAMP | R_PALETTE)) {
++        float    su = s * (float) lw, sv = t * (float) lh, us[2] = { su, sv }; int n2[2] = { (int) lw, (int) lh }; uint32_t md[2] = { d->clamp_s, d->clamp_t };
++        uint32_t misc = rs->t3d.misc_3d_state_cntl, fn = (RULE(R_KEY) && st == 0 && (rs->t3d.tex_cntl >> 12 & 1)) ? misc >> 30 : 0;
++        int      am = RULE(R_AMASK) && st == 0 && (rs->t3d.tex_cntl >> 13 & 1), dead = 0;
++uint32_t pf = (st ? rs->t3d.sec_tex_cntl : rs->t3d.prim_tex_cntl) >> 24 & 3; int ip = RULE(R_PALETTE) && (d->dt == 1 || d->dt == 2);
++#define TX(x, y) ((x) < 0 || (y) < 0 ? border : ip ? pal16(r3d_texel(texbase, basesel, masksel, lw, tilesel, d->dt, d->amask, d->s3tc, d->pal, (x), (y)), pf) | d->amask : r3d_texel(texbase, basesel, masksel, lw, tilesel, d->dt, d->amask, d->s3tc, d->pal, (x), (y)))
++#define OUT_(x, y, c) ((am && !((c) >> 24)) || fn == 1 || (fn && (x) >= 0 && (y) >= 0 && (((r3d_raw(texbase, basesel, masksel, lw, tilesel, d->dt, (x), (y)) ^ rs->t3d.clr_cmp_clr_3d) & rs->t3d.clr_cmp_msk_3d) == 0) == (fn == 3)))
++        for (int k = 0; k < 2; k++) {
++            if (RULE(R_CLAMP) && md[k] == 3) { float top = (float) n2[k] * 0.99999237f; us[k] = us[k] < 0 ? 0 : us[k] > top ? top : us[k]; }
++            if (RULE(R_FILTER) && md[k] != 3) us[k] *= 0.99999237f;   /* 1 / Q comes out 1 - 2^-17 */
++        }
++        u = r3d_tex_wrap(r3d_f2i(floorf(us[0])), lw, md[0]); v = r3d_tex_wrap(r3d_f2i(floorf(us[1])), lh, md[1]); near = TX(u, v);
++        if (am || fn) dead = OUT_(u, v, near);
++        r3d_dead = dead;
++        if (nearest) *nearest = near;
++        if (!linear) return near;
++        {
++            int fu = r3d_f2i(floorf((us[0] - 0.5f) * 16.0f)), fv = r3d_f2i(floorf((us[1] - 0.5f) * 16.0f)), x0 = fu >> 4, y0 = fv >> 4, wx = fu & 15, wy = fv & 15; uint32_t c[4], o = 0;
++            for (int k = 0; k < 4; k++) { int x = r3d_tex_wrap(x0 + (k & 1), lw, md[0]), y = r3d_tex_wrap(y0 + (k >> 1), lh, md[1]); c[k] = TX(x, y); if ((am || fn) && OUT_(x, y, c[k])) c[k] = near; }
++            for (int k = 0; k < 32; k += 8) {
++                uint32_t a = c[0] >> k & 255, b = c[1] >> k & 255, e = c[2] >> k & 255, f = c[3] >> k & 255;
++                if (RULE(R_FILTER)) { uint32_t p = (a * (16 - wx) + b * wx + 4) >> 3, q = (e * (16 - wx) + f * wx + 4) >> 3; o |= ((p * (16 - wy) + q * wy + 16) >> 5) << k; }
++                else { float gx = (us[0] - .5f) - x0, gy = (us[1] - .5f) - y0; o |= (uint32_t) ((a * (1 - gx) + b * gx) * (1 - gy) + (e * (1 - gx) + f * gx) * gy + .5f) << k; }
++            }
++            return o;
++        }
++    }
+     if (!linear || nearest) {
+         u    = r3d_tex_wrap(r3d_f2i(floorf(r3d_texcoord_fx(s * (float) lw))), lw, d->clamp_s);
+         v    = r3d_tex_wrap(r3d_f2i(floorf(r3d_texcoord_fx(t * (float) lh))), lh, d->clamp_t);
+@@ -1350,6 +1419,14 @@
+        writes the Direct3D filter code minus 1 into [3:1] (RE:
+        ati3draa.dll @b00d8132). */
+     {
++        if (RULE(R_LEVEL)) {   /* sixteenths, rounded up when the level was worked out */
++            int l = r3d_f2i(lod * 16.0f + .001f), ln = minb & 1; if (l > top * 16) l = top * 16;
++            if (minb >= 4) { int l0 = l >> 4, w = l & 15, big; uint32_t a = r3d_tex_level(dev, rs, st, d, top - l0, s, t, ln, nearest), b, o = 0; if (!w) return a; big = r3d_dead;
++                b = r3d_tex_level(dev, rs, st, d, top - l0 - 1, s, t, ln, NULL); if (big && RULE(R_AMASK | R_KEY)) return b;
++                for (int k = 0; k < 32; k += 8) o |= (((a >> k & 255) * (16 - w) + (b >> k & 255) * w + 8) >> 4) << k;
++                return o; }
++            return r3d_tex_level(dev, rs, st, d, top - ((l + 15) >> 4), s, t, ln, nearest);
++        }
+         float lvl          = lod > (float) top ? (float) top : lod;
+         int   texel_linear = (minb == 3 || minb == 5);
+         int   mip_linear   = (minb == 4 || minb == 5);
+@@ -1501,6 +1578,46 @@
+     float    fa, ia; /* ALPHA_FACTOR / INPUT_FACTOR_ALPHA operands */
+     int      i;
+ 
++    if (RULE(R_ARITH)) {
++        int t[4] = { ch8(ta), ch8(tr), ch8(tg), ch8(tb) }, in[4] = { ch8(int_color[3]), ch8(int_color[0]), ch8(int_color[1]), ch8(int_color[2]) }, k[4] = { ch8(cc[3]), ch8(cc[0]), ch8(cc[1]), ch8(cc[2]) };
++        int c[4] = { ch8(col[3]), ch8(col[0]), ch8(col[1]), ch8(col[2]) }, o[4], f[4], x[4];
++#define COARSE(w) ((w) >= 254 ? 256 : (w) & ~1)
++        for (int j = 1; j < 4; j++) {
++            f[j] = cfac == 4 ? t[j] : cfac == 5 ? 255 - t[j] : cfac == 6 ? t[0] : cfac == 7 ? 255 - t[0] : first ? 0 : t[j];
++            x[j] = ifac == 2 ? k[j] : ifac == 3 ? k[0] : ifac == 4 ? in[j] : ifac == 5 ? in[0] : (ifac == 8 && !first) ? c[j] : (ifac == 9 && !first) ? c[0] : 0;
++            switch (comb) {
++                case 0: o[j] = first ? t[j] : c[j]; break;
++                case 1: o[j] = f[j]; break;
++                case 2: o[j] = x[j]; break;
++                case 3: case 4: case 5: o[j] = c255((f[j] * (x[j] + 1)) >> (11 - comb)); break;
++                case 6: o[j] = c255(f[j] + x[j]); break;
++                case 7: o[j] = c255(f[j] + x[j] - 128); break;
++                case 8: o[j] = blendw(f[j], x[j], in[0]); break;
++                case 9: o[j] = blendw(f[j], x[j], t[0]); break;
++                case 10: o[j] = blendw(f[j], x[j], k[0]); break;
++                case 11: o[j] = c255(f[j] + ((x[j] * COARSE(255 - t[0]) + 128) >> 8)); break;
++                case 12: o[j] = blendw(f[j], x[j], first ? t[0] : c[0]); break;
++                case 13: o[j] = c255(f[j] + ((x[j] * COARSE(t[0]) + 128) >> 8)); break;
++                case 14: o[j] = c255((f[j] + x[j] - 128) * 2); break;
++                default: o[j] = blendw(f[j], x[j], k[j]); break;
++            }
++        }
++        {
++            int af = afac == 7 ? 255 - t[0] : (afac == 6 || !first) ? t[0] : 0, ax = ifaca == 1 ? k[0] : ifaca == 2 ? in[0] : (ifaca == 4 && !first) ? c[0] : 0;
++            switch (comba) {
++                case 0: o[0] = first ? t[0] : c[0]; break;
++                case 1: o[0] = af; break;
++                case 2: o[0] = ax; break;
++                case 3: case 4: case 5: o[0] = c255((af * (ax + 1)) >> (11 - comba)); break;
++                case 6: o[0] = c255(af + ax); break;
++                case 7: o[0] = c255(af + ax - 128); break;
++                case 14: o[0] = c255((af + ax - 128) * 2); break;
++                default: o[0] = ax + (((af - ax) * (ax ? ax + 1 : 0)) >> 8); break;
++            }
++        }
++        col[3] = o[0] / 255.0f; col[0] = o[1] / 255.0f; col[1] = o[2] / 255.0f; col[2] = o[3] / 255.0f;
++        return;
++    }
+     prev[0] = col[0];
+     prev[1] = col[1];
+     prev[2] = col[2];
+@@ -1802,6 +1919,17 @@
+     }
+ }
+ 
++/* lod: the largest of the four, the log2 that a float's bits already are, less the bias, rounded up to sixteenths */
++static float card_lod(float a, float b, float c, float d, float w, float bias)
++{
++    union { float f; int32_t i; } n, q; int64_t l;
++    n.f = fabsf(a); if (fabsf(b) > n.f) n.f = fabsf(b); if (fabsf(c) > n.f) n.f = fabsf(c); if (fabsf(d) > n.f) n.f = fabsf(d); q.f = w;
++    if (!(n.f > 0) || !(w > 0)) return -1000.0f;
++    l = (int64_t) (n.i - 0x3f800000) - 2 * (int64_t) (q.i - 0x3f800000) + (int64_t) (bias * 8388608.0f);
++    l = (l + (1 << 19) - (1 << 13)) >> 19;
++    return l < 0 ? -1.0f : l ? (float) l / 16.0f : 0.0001f;
++}
++
+ /* The per-pixel texture stages: sampling, chroma keys, the two combine
+    stages and texture lighting. It is a separate function so that JIT
+    spans which do not carry their own texture code call this same code,
+@@ -1875,11 +2003,17 @@
+             rho2 = ax2 > ay2 ? ax2 : ay2;
+             lod  = rho2 > 0.0f ? 0.5f * r3d_log2f_fast(rho2) + ds->lod_bias
+                                : -1000.0f;
++            if (RULE(R_LEVEL)) {
++                float w = ds->do_persp ? rhw : 1.0f, w2 = w * w;
++                lod = card_lod(dsx * w2, dsy * w2, dtx * w2, dty * w2, w, ds->lod_bias);
++            }
+         }
+ 
+         tx = r3d_tex_sample(dev, rs, 0, &tc->sd0, s, t, lod, ds->need_lod,
+                             ds->need_ck ? &tnear : NULL);
+ 
++        if (RULE(R_AMASK | R_KEY) && r3d_dead)
++            return 0;
+         /* Texture chroma key, MISC_3D_STATE_CNTL_REG CLR_CMP_FCN_3D
+            [31:30] (CCE 3D supplement, MISC_3D_STATE_CNTL_REG), modeled
+            as discarding the pixel when the compare is true: 2 discards
+@@ -1890,7 +2024,7 @@
+            the Windows 98 Direct3D driver runs code 3 with mask 0 and
+            key 0 on ordinary textured draws, and read literally that
+            would match, and discard, every texel. */
+-        if (ds->ck3d_on) {
++        if (ds->ck3d_on && !RULE(R_KEY)) {
+             int eq = (tnear & ds->ck3d_msk) == (ds->ck3d_clr & ds->ck3d_msk);
+ 
+             if (ds->ckfn == 3 ? eq : !eq)
+@@ -1901,7 +2035,7 @@
+            supplement). It has no function field, so it is modeled as
+            reject on a masked match, with a zero mask disabling it as for
+            the first key. */
+-        if (ds->ckc_on) {
++        if (ds->ckc_on && !RULE(R_KEY)) {
+             if ((tnear & ds->ckc_msk) == (ds->ckc_clr & ds->ckc_msk))
+                 return 0;
+         }
+@@ -1979,6 +2113,10 @@
+             rho2 = ax2 > ay2 ? ax2 : ay2;
+             lod2 = rho2 > 0.0f ? 0.5f * r3d_log2f_fast(rho2) + ds->lod_bias
+                                : -1000.0f;
++            if (RULE(R_LEVEL)) {
++                float w = persp2 ? rhw2 : 1.0f, w2_ = w * w;
++                lod2 = card_lod(dsx * w2_, dsy * w2_, dtx * w2_, dty * w2_, w, ds->lod_bias);
++            }
+         }
+         tx = r3d_tex_sample(dev, rs, 1, &tc->sd1, s, t, lod2, ds->need_lod2,
+                             NULL);
+@@ -2543,12 +2681,13 @@
+                 memcpy(vca, ds->cc, sizeof(vca));
+                 memcpy(vcb, ds->cc, sizeof(vcb));
+                 memcpy(vcc, ds->cc, sizeof(vcc));
++                if (RULE(R_SHADE)) for (int k = 0; k < 4; k++) vca[k] = vcb[k] = vcc[k] = (solid_color >> (k == 3 ? 24 : 16 - 8 * k) & 255) / 255.0f;
+             } else if (ds->flat_on) {
+                 /* Flat shading: copy the chosen vertex's color to all three
+                    so the loop interpolates a constant. */
+                 float fl[4];
+ 
+-                memcpy(fl, cols[ds->flat_src], sizeof(fl));
++                memcpy(fl, cols[RULE(R_SHADE) && ds->flat_src == 0 ? d3d_first : ds->flat_src], sizeof(fl));
+                 memcpy(vca, fl, sizeof(fl));
+                 memcpy(vcb, fl, sizeof(fl));
+                 memcpy(vcc, fl, sizeof(fl));
+@@ -3104,6 +3243,7 @@
+                 col[2] = w0 * vca[2] + w1 * vcb[2] + w2 * vcc[2];
+                 col[3] = w0 * vca[3] + w1 * vcb[3] + w2 * vcc[3];
+ 
++                if (RULE(R_ARITH)) for (int k = 0; k < 4; k++) col[k] = floorf(col[k] * 255.0f + 0.002f) / 255.0f;
+                 /* Texture stages, in rage128_texstage_run (shared with the
+                    compiled spans): perspective-correct coordinates through
+                    the interpolated rhw, and the second stage chained on the
+@@ -3117,7 +3257,11 @@
+                 /* Specular add, TEX_CNTL_C SPECULAR_LIGHT_EN (bit 11): the
+                    iterated specular color is added after the texture
+                    lighting (CCE 3D supplement, TEX_CNTL_C). */
+-                if (ds->spec_en) {
++                if (ds->spec_en && RULE(R_FOG)) {     /* not limited until after the fog */
++                    col[0] += floorf((w0 * spa[0] + w1 * spb[0] + w2 * spc[0]) * 255.0f + 0.002f) / 255.0f;
++                    col[1] += floorf((w0 * spa[1] + w1 * spb[1] + w2 * spc[1]) * 255.0f + 0.002f) / 255.0f;
++                    col[2] += floorf((w0 * spa[2] + w1 * spb[2] + w2 * spc[2]) * 255.0f + 0.002f) / 255.0f;
++                } else if (ds->spec_en) {
+                     col[0] += w0 * spa[0] + w1 * spb[0] + w2 * spc[0];
+                     col[1] += w0 * spa[1] + w1 * spb[1] + w2 * spc[1];
+                     col[2] += w0 * spa[2] + w1 * spb[2] + w2 * spc[2];
+@@ -3137,7 +3281,12 @@
+                    the interpolated top byte of the specular dword (SDK:
+                    Table F-45, p. F-52 / PDF 342), and 1 is the fog table,
+                    indexed by the pixel's interpolated z. */
+-                if (ds->fog_en) {
++                if (ds->fog_en && RULE(R_FOG)) {
++                    int w, fc[3] = { ch8(fogr), ch8(fogg), ch8(fogb) };
++                    if (ds->fog_table_en) { uint32_t z = r128_zfx_quant(zc, 0xffffff), i = z >> 16, k = z >> 12 & 15; w = (rs->t3d.fog_table[i] * (16 - k) + rs->t3d.fog_table[i < 255 ? i + 1 : 254] * k + 8) >> 4; }
++                    else w = (int) floorf((w0 * fga + w1 * fgb + w2 * fgc) * 255.0f + 0.002f);
++                    for (int k = 0; k < 3; k++) { int c = ch8(col[k]); col[k] = c255(fc[k] + (((c - fc[k]) * (w ? w + 1 : 0)) >> 8)) / 255.0f; }
++                } else if (ds->fog_en) {
+                     float f;
+ 
+                     if (ds->fog_table_en) {
+@@ -3180,6 +3329,7 @@
+                     col[2] = col[2] * f + fogb * (1.0f - f);
+                 }
+ 
++                if (RULE(R_FOG)) for (int k = 0; k < 3; k++) if (col[k] > 1.0f) col[k] = 1.0f;
+                 /* Alpha test: MISC_3D_STATE_CNTL_REG ALPHA_TEST_OP [26:24]
+                    against REF_ALPHA [7:0] (SDK: Setting 3D Render States,
+                    p. 6-50 / PDF 162). */
+@@ -3198,7 +3348,10 @@
+                    (R128_STENCIL_S_FAIL_INC_WRAP and its neighbors) and no
+                    driver seen here uses them. A pixel that failed a test
+                    ends here, before the color and Z writes. */
+-                if (sten_on) {
++                if (sten_on && RULE(R_ZMASK) && !(wmask & (bpp == 4 ? 0xff000000u : 0xff00u))) {
++                    if (!sres || !zres)
++                        continue;
++                } else if (sten_on) {
+                     uint32_t sop  = !sres ? sfail_op : (zres ? zpass_op : zfail_op);
+                     uint32_t snew = sbuf;
+ 
+@@ -3249,6 +3402,21 @@
+                     uint32_t bdst = ds->bdst;
+                     uint32_t bfcn = ds->bfcn;
+ 
++                    if (RULE(R_ARITH)) {
++                        int sc[4] = { ch8(col[0]), ch8(col[1]), ch8(col[2]), ch8(col[3]) }, dd[4] = { dst >> 16 & 255, dst >> 8 & 255, dst & 255, dst >> 24 }; uint32_t cs = bsrc, cd = bdst;
++                        if (cs == 11) { cs = 4; cd = 5; } else if (cs == 12) { cs = 5; cd = 4; }
++                        if (cd == 11) cd = 5; else if (cd == 12) cd = 4;
++                        for (int k = 0; k < 4; k++) {
++                            int F[2], v; uint32_t m[2] = { cs, cd };
++                            for (int e = 0; e < 2; e++)
++                                F[e] = m[e] == 0 ? 0 : m[e] == 1 ? 255 : m[e] == 2 ? sc[k] : m[e] == 3 ? 255 - sc[k] : m[e] == 4 ? sc[3] : m[e] == 5 ? 255 - sc[3] : m[e] == 6 ? dd[3] : m[e] == 7 ? 255 - dd[3] : m[e] == 8 ? dd[k] : m[e] == 9 ? 255 - dd[k]
++                                    : m[e] == 10 ? (k == 3 ? 255 : sc[3] < 255 - dd[3] ? sc[3] : 255 - dd[3]) : 255;
++                            if (!(bfcn & 2) && cs != cd && cs >= 2 && cs < 10 && (cs ^ cd) == 1) v = dd[k] + (((sc[k] - dd[k]) * (F[0] ? F[0] + 1 : 0)) >> 8);
++                            else v = (sc[k] * (F[0] ? F[0] + 1 : 0) >> 8) + ((bfcn & 2) ? -1 : 1) * (dd[k] * (F[1] ? F[1] + 1 : 0) >> 8);
++                            col[k] = ((bfcn & 1) ? v & 255 : c255(v)) / 255.0f;
++                        }
++                        goto blended;
++                    }
+                     dc[0] = ((dst >> 16) & 0xff) / 255.0f;
+                     dc[1] = ((dst >> 8) & 0xff) / 255.0f;
+                     dc[2] = (dst & 0xff) / 255.0f;
+@@ -3283,17 +3451,30 @@
+                     }
+                 }
+ 
++            blended:
+                 out = ((uint32_t) (col[3] * 255.0f + 0.5f) << 24)
+                     | ((uint32_t) (col[0] * 255.0f + 0.5f) << 16)
+                     | ((uint32_t) (col[1] * 255.0f + 0.5f) << 8)
+                     | (uint32_t) (col[2] * 255.0f + 0.5f);
++                if (RULE(R_DITHER) && dither && dst_dt != 15) {
++                    uint32_t sc3 = rs->t3d.scale_3d_cntl, raw = 0, m = wmask & 0xffff; int table = sc3 >> 1 & 1;
++                    if (!table && (sc3 >> 3 & 1) && rx0 < 0) memset(dither_err, 0, sizeof(dither_err));
++                    for (int k = 0; k < 3; k++) {
++                        int n = (k == 1 && dst_dt == 4) ? 6 : 5, top = k == 1 ? 2 : 1, v = out >> (16 - 8 * k) & 255, z = (v * ((1 << n) - 1) + ((v >> (8 - top)) + 1) * (1 << (n - top)) - 1) >> 4;
++                        if (table) z += 15 - r3d_bayer4[py & 3][(px + ((py >> 1) & 2)) & 3];
++                        else { z += dither_err[px & 1][k]; dither_err[px & 1][k] = z & 15; }
++                        raw = raw << n | z >> 4;
++                    }
++                    if (dst_dt == 3) raw |= out >> 16 & 0x8000;
++                    *(uint16_t *) dcell = (raw & m) | (*(uint16_t *) dcell & ~m);
++                } else
+                 r3d_dst_write(dcell, dst_dt, out,
+-                              dither ? r3d_bayer4[py & 3][px & 3] : -1, wmask);
++                              dither && !(RULE(R_DITHER) && dst_dt == 15) ? r3d_bayer4[py & 3][px & 3] : -1, wmask);
+                 if (rx0 < 0)
+                     rx0 = px;
+                 rx1 = px;
+ 
+-                if (z_en && ds->z_wr) {
++                if (z_en && ds->z_wr && !(RULE(R_ZMASK) && !(wmask & (bpp == 4 ? 0xff000000u : 0xff00u)))) {
+                     /* Write through zcell, the same cell the test read (staged
+                        arena or local VRAM). zcell is always set here: z_en
+                        also opened the block that resolved it, and a pixel
+@@ -4842,6 +5023,7 @@
+     fpucol  = (rs->t3d.fpu_setup >> RAGE128_FPU_COLOR_SHIFT)
+         & RAGE128_FPU_COLOR_MASK;
+     ds->solid_on = fpucol == 0;
++    if (RULE(R_SHADE)) colmode = 0;
+     ds->flat_on  = !ds->solid_on && (fpucol == 1 || (colmode >= 1 && colmode <= 3));
+     if (fpucol == 1)
+         ds->flat_src = (rs->t3d.fpu_setup & RAGE128_FPU_FLAT_VERTEX_OGL) ? 2 : 0;
+@@ -5453,11 +5635,13 @@
+                 break;
+             GET(va, 0);
+             GET(vb, 1);
++            d3d_first = 1;                 /* a fan's first vertex is Direct3D's: not the middle */
+             for (i = 2; i < num; i++) {
+                 GET(vc, i);
+                 r3d_vc_face_draw(dev, rs, fs, &va, &vb, &vc);
+                 vb = vc;
+             }
++            d3d_first = 0;
+             break;
+ 
+         case 6: /* triangle strip; every second triangle has its first two
+@@ -5468,6 +5652,7 @@
+             GET(vb, 1);
+             for (i = 2; i < num; i++) {
+                 GET(vc, i);
++                d3d_first = i & 1;         /* the oldest one */
+                 if (i & 1)
+                     r3d_vc_face_draw(dev, rs, fs, &vb, &va, &vc);
+                 else
+@@ -5475,6 +5660,7 @@
+                 va = vb;
+                 vb = vc;
+             }
++            d3d_first = 0;
+             break;
+ 
+         case 2: /* independent lines: vertex pairs */

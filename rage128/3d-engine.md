@@ -405,6 +405,9 @@ the OpenGL one).
 On the card the culling, front-face bit and flat-shading vertex work as above
 **[H]**. "Counter-clockwise" is as seen on the screen, with Y pointing down.
 
+The "first" vertex is Direct3D's: for triangle *i* of a strip it's *v[i]*, the oldest one, also where the
+winding is swapped. For triangle *i* of a fan it's *v[i + 1]*, not the middle. The third is always the newest **[H]**.
+
 ### SETUP_CNTL 0x1BC4 **[8]**
 
 | Bits | Field |
