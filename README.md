@@ -11,10 +11,10 @@ emulation development community at large (hi MAME and DingusPPC devs).
 
 I'll have Claude update these notes as more research is done and changes are pushed.
 There's still a lot of open questions and a lot hasn't been checked. I'm still focused on Classic
-Mac OS as the target, Mac OS X will come later. And no, I'm not going to bother with G4 support,
-Altivec would require a million extensions to MAME's UML recompiler if it's to run efficiently at all.
-Arbee is probably pulling his hair out already about this low effort garbage and I'm not going to make
-his life any worse.
+Mac OS as the target, Mac OS X will come later. ~~And no, I'm not going to bother with G4 support,
+Altivec would require a million extensions to MAME's UML recompiler if it's to run efficiently at all.~~
+([Just kidding.](ppc7400/)) Arbee is probably pulling his hair out already about this low effort garbage
+and I'm not going to make his life any worse.
 
 Stuff you can look at:
 - [yosemite-board](yosemite-board.md) covers the Yosemite and Yikes! motherboard.
@@ -22,4 +22,7 @@ Stuff you can look at:
   The AGP versions were the default card for the Sawtooth, and were integrated into the slotloading iMac G3s.
 - [atirage/](atirage/) covers the pre-128 Rage devices, including the ATI Rage IIc and ATI Rage Pro in the
   G3 Gossamer and the trayloading iMacs.
+- [ppc7400/](ppc7400/) covers the biggest difference between the Yosemite and the Yikes!: the PowerPC 7400 G4,
+  and its fancy new AltiVec instructions.
+
   
