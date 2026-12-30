@@ -822,8 +822,10 @@ On the card **[H]** (pcipoke `rage128_3d_fog.py`, run 20261215-092351):
 - **A GUI soft reset** (GEN_RESET_CNTL SOFT_RESET_GUI) leaves the table alone.
 
 - **Z to entry:** Z·256, with four bits of fraction and the rest cut, blends two neighbouring entries:
-  `(T[i]·(16 − fr) + T[i+1]·fr + 8) >> 4`. The last entry is blended with entry 254. It's the interpolated Z, whatever
-  the Z buffer's depth. The factor replaces the vertices' (pcipoke `rage128_3d_pipe.py`, run 20261227-173626).
+  `(T[i]·(16 − fr) + T[i+1]·fr + 8) >> 4`. The last entry is blended with entry 254:
+  with 255 in entry 255 and 0 in the rest, the factor rises to 255 at Z = 255/256, then falls to 16 just below 1.0
+  (run 20261230-134713). It's the interpolated Z, whatever the Z buffer's depth. The factor replaces the vertices'
+  (pcipoke `rage128_3d_pipe.py`, run 20261227-173626).
 - **Z is limited to 0–1 at the vertices**, not in each pixel. Colours, specular colour and fog factors are too.
 
 86Box fills the table with 0xFF at reset, has no read path, and indexes it with Z × 255 **[8]/[A]**.
