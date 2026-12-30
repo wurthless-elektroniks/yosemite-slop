@@ -5,47 +5,46 @@ for getting the machine to boot in an emulator.
 
 ## Overview
 
-The board is a "New World" Gossamer-family design. The Power Mac G4 (PCI
-Graphics), "Yikes!", PowerMac1,2, uses the same board with a G4 CPU. The B&W G3
-is PowerMac1,1.
+The G3 B&W (PowerMac1,1, codename "Yosemite") is essentially the tower version of the iMac G3,
+complete with much of the same chipset and a friendly candy-colored plastic case.
+Unlike the iMac and beige G3s, there is no integrated graphics card;
+it is instead moved to a dedicated PCI slot, and by default is an ATI Rage 128.
 
-| Part | Details |
-|------|---------|
-| CPU | PowerPC 750 (G3) at 300/350/400/450 MHz on a **100 MHz** bus. The timebase counts bus clocks / 4 |
-| Memory controller / host bridge | Motorola MPC106 "Grackle" |
-| PCI-PCI bridge | DEC 21154 (1011:0026 rev 02). Secondary bus 1 |
-| I/O | Paddington (Heathrow-family PCI I/O ASIC), behind the 21154 |
-| ATA | Paddington ATA for the optical drive. **CMD646** (1095:0646 rev 07) for the hard disks |
-| USB | OPTi 82C861 (1045:C861 rev 10) |
-| FireWire | TI PCILynx (104C:8000) |
-| Audio | Burgundy codec |
-| ADB / power | Cuda. The Yikes! board here has a 341S0262 (Cuda 3.02) |
-| RAM | 4 PC100 DIMM slots, max 1 GiB. SPD at I2C 0x50–0x53 on the Cuda's I2C bus (unverified for this board) |
-| Graphics | **66 MHz slot J12** on the host bus, normally holding the Rage 128 GL |
-| Expansion | Three 33 MHz slots J9–J11 behind the 21154 |
+The G4 Yikes! (PowerMac1,2) machines were part of Apple's mad dash to get the G4 machines
+to market and were Yosemite boards with a G4 processor card, but without an ADB port.
+Further headaches arose when Apple could not deliver on their promised CPU speeds
+that customers had pre-ordered. Both the Yikes! and Yosemite machines were discontinued by the
+end of 1999, and the Sawtooth machines eventually shipped with their promised clock rates.
+
+These machines were overall the last of the Gossamer machines, with the Sawtooth
+heralding the arrival of the Core99 platform, based around the fancy new UniNorth
+northbridge. The last supported OS is Mac OS X 10.4 Tiger; 10.5 Leopard will not boot
+even on the Yikes as Leopard dropped Gossamer platform support entirely.
 
 ## PCI layout
 
 From an ioreg dump of a PowerMac1,2:
 
-| Bus | Dev.fn | Device | IDs | IRQ |
-|-----|--------|--------|-----|-----|
-| 0 | 00.0 | MPC106 | 1057:0002 | |
-| 0 | 0D.0 | DEC 21154 bridge | 1011:0026 rev 02 | |
-| 0 | 10.0 | Slot J12 (66 MHz): ATI Rage 128 GL | 1002:5245 | 22 |
-| 1 | 00.0 | TI PCILynx FireWire | 104C:8000 | 21 |
-| 1 | 01.0 | CMD646 ATA | 1095:0646 rev 07 | 26 |
-| 1 | 02.0 | Slot J11 | | 23 |
-| 1 | 03.0 | Slot J10 | | 24 |
-| 1 | 04.0 | Slot J9 | | 25 |
-| 1 | 05.0 | Paddington | 106B:0017 | |
-| 1 | 06.0 | OPTi 82C861 USB | 1045:C861 rev 10 | 28 |
+| Bus | Dev.fn | Device                       | IDs             | IRQ |
+|-----|--------|------------------------------|-----------------|-----|
+| 0   | 00.0   | MPC106 "Grackle" northbridge | 1057:0002       |     |
+| 0   | 0D.0   | DEC 21154 PCI-PCI bridge     | 1011:0026 rev 2 |     |
+| 0   | 10.0   | PCI slot J12 @ 66 MHz        | varies          | 22  |
+| 1   | 00.0   | TI PCILynx FireWire          | 104C:8000       | 21  |
+| 1   | 01.0   | CMD646 UltraDMA IDE          | 1095:0646 rev 7 | 26  |
+| 1   | 02.0   | PCI-X Slot J11               | varies          | 23  |
+| 1   | 03.0   | PCI-X Slot J10               | varies          | 24  |
+| 1   | 04.0   | PCI-X Slot J9                | varies          | 25  |
+| 1   | 05.0   | Apple 343S1211 "Paddington"  | 106B:0017       |     |
+| 1   | 06.0   | OPTi 82C861 USB              | 1045:C861 rev 10| 28  |
 
 The IRQ numbers are Paddington interrupt inputs. Each slot has **one**
 interrupt line shared by INTA#–INTD#. A card that drives more than one pin
 needs a wired-OR.
 
 ## Graphics card notes
+
+The Yosemite and Yikes machines shipped with an ATI Rage 128 GL PCI card.
 
 - **The boot ROM has no Rage 128 driver.** The card's FCode ROM (113-57407-204)
   builds the display node and supplies the Mac OS ndrv.
