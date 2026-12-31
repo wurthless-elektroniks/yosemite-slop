@@ -1122,7 +1122,6 @@ to version 224.
 - Incorrect alpha rendering: leaves on trees in NyLeve's Falls have a black outline.
 - Bright dashed lines where walls meet, for example in Rrajigar Mine, and dots in NyLeve's Falls' sky. Explained below.
 - Saw-toothed edges where boxes stand on the floor (DmDeck16), and distant buildings showing through rock (The Sunspire). Explained below.
-- An enemy's weapon isn't held right in The Sunspire: turned the wrong way, or floating beside the enemy. Explained below.
 
 Under MAME, distant trees there have solid black around the leaves. That comes from
 the game or the driver, not from the drawing: near trees use a 256x256 1555 texture whose
@@ -1162,16 +1161,18 @@ in the game on a real Mac. Drawn with
 24-bit Z by the emulation, and nothing else changed, both are gone. Not known: whether the game or the driver chooses 16 bits. It
 may not depend on the monitor's number of colours: Nanosaur, also a RAVE program, switches to 640x480 in colour even from black and white.
 
-**The loose weapon** has been seen on a real Mac too, so it's neither the renderer nor the emulated CPU. The game sends its vertices that way: in three
-of five captures from MAME the weapon is about 60 units from an enemy 85 units tall, and between some of them it turns by over 100° while the enemy
-turns by about 5°. Its shape and size stay right **[D]**. Whether other renderers have it hasn't been checked.
-
 Additionally, this port has these issues that occur on all renderers:
 
 - Glitching/misshaped polygons: as the camera turns past the castle tower in the
   flyby, a large mis-shaded polygon appears to the right of the screen, and, to the
   right of that, there will be another polygon with a glitching texture. Affects
-  RAVE, Glide and the software renderer.
+  RAVE, Glide and the software renderer. The misshaded polygon might be an error with
+  the map, as it's present even on the modern OldUnreal releases (227k).
+
+- Enemy weapons going crazy: On The Sunspire, summon a Rifle and zoom in on the first
+  Skaarj Trooper. In its idle animation, its gun will be detatched from its body and will
+  be whipping around all over the place. This is a bug in the game and happens regardless
+  of renderer.
 
 Known non-renderer bugs that happen under MAME but not on real hardware:
 
