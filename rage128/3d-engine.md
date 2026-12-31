@@ -1121,6 +1121,8 @@ to version 224.
   explosion, various areas in The Darkening.
 - Incorrect alpha rendering: leaves on trees in NyLeve's Falls have a black outline.
 - Bright dashed lines where walls meet, for example in Rrajigar Mine, and dots in NyLeve's Falls' sky. Explained below.
+- Saw-toothed edges where boxes stand on the floor (DmDeck16), and distant buildings showing through rock (The Sunspire). Explained below.
+- An enemy's weapon isn't held right in The Sunspire: turned the wrong way, or floating beside the enemy. Explained below.
 
 Under MAME, distant trees there have solid black around the leaves. That comes from
 the game or the driver, not from the drawing: near trees use a 256x256 1555 texture whose
@@ -1141,6 +1143,28 @@ ones as MAME, and all 3,072,000 Z values are the same **[H]**. There are two cau
   lights the shared pixels. Which pixels depends on the exact view, so these come and go.
 - **Masked surfaces flush with a wall:** where the texels are clear nothing is drawn, so the wall's Z stays. The light map then draws where Z is equal.
   Along the edge that touches the wall, the two agree in 16 bits on some rows, and the wall is lit a second time.
+
+**The saw-toothed edges and the buildings showing through** come from too coarse a Z. The game sends Z = 1 − 1/*d* for a distance *d* **[D]**, so with
+16-bit Z one step covers about *d*²/65536 units:
+
+| Scene    | Distance | One step of Z16 | Different Z values in the picture |
+|----------|----------|-----------------|-----------------------------------|
+| DmDeck16 | 1200     | 22 units        | 76                                |
+| Spire    | 9000     | 1200 units      | 8                                 |
+
+Surfaces that share a step pass the Z test (<=) in the order they're drawn, so the later one shows. The game draws walls and floors texture by texture,
+and that order isn't always the same: with the boxes first and the floor second the edges are saw-toothed, and in another capture from nearly the same
+place, also with 16-bit Z, the floor comes first and they're clean **[D]**. So seeing them right once, on any machine, doesn't mean much.
+
+The card draws both faults from the same packets, and
+all 921,600 Z values in three captures are the same as MAME's **[H]** (pcipoke `rage128_scenes.py`, run 20261231-155012). The buildings have also been seen
+in the game on a real Mac. Drawn with
+24-bit Z by the emulation, and nothing else changed, both are gone. Not known: whether the game or the driver chooses 16 bits. It
+may not depend on the monitor's number of colours: Nanosaur, also a RAVE program, switches to 640x480 in colour even from black and white.
+
+**The loose weapon** has been seen on a real Mac too, so it's neither the renderer nor the emulated CPU. The game sends its vertices that way: in three
+of five captures from MAME the weapon is about 60 units from an enemy 85 units tall, and between some of them it turns by over 100° while the enemy
+turns by about 5°. Its shape and size stay right **[D]**. Whether other renderers have it hasn't been checked.
 
 Additionally, this port has these issues that occur on all renderers:
 
