@@ -353,6 +353,7 @@ pcipoke `rage128_3d_tex.py`, with the Mac microcode, at 32 bpp. Details in
 - **Bilinear filter:** 4-bit weights, with exact rounding.
 - **Level of detail:** the largest of the four derivatives, a cheap logarithm, a signed bias, rounded up to sixteenths.
 - **Wrap mode 3** is OpenGL's old GL_CLAMP.
+- **Border colour** (run 20261231-131131): A, Y, U, V from the top byte down for Y8 and YUV textures, blended before the conversion to RGB.
 - **Datatypes:** all but 0 known. CI4 takes a byte a texel, RGB888 isn't supported, YUV is converted.
 - **Tiling:** bit 31 of an offset, with the 2D engine's swap of tile rows.
 - **Alpha mask** between two mip levels.

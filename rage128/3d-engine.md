@@ -309,11 +309,16 @@ step:
 **Diffusion:** only along the row, with separate errors for even and odd x (the engine does two pixels
 at a time). `s` plus the error is cut to a whole step, and what's cut off is the next error. Pixels
 that fail a test, and those left of the scissor, still move the error on. Carried over, it goes from row to row
-and from triangle to triangle.
+and from triangle to triangle, and **each row also walks one pixel past the right scissor edge** **[H]**.
 
-Nanosaur and Unreal under Mac OS 9 use error diffusion. The card doesn't draw
-the same picture twice with it: a level up or down at up to 70% of the pixels,
-the same on average **[H]**. So pictures can only be compared to within a level.
+With that rule and an error of 0 to start with, all four carried-over pictures of `r128_pipe_dither` (pcipoke
+`rage128_3d_pipe.py`, run 20261227-173626) come out exactly, at every pixel of both their triangles **[H]**. The suite
+resets the engine before each picture, which probably clears the error **[A]**. Not tried: how far a row walks at a
+sloped edge, and rows that are drawn right to left.
+
+Nanosaur and Unreal under Mac OS 9 use error diffusion, carried over. Drawn twice, their pictures differ by a level up or
+down at up to 70% of the pixels, and are the same on average **[H]**. That's most likely the error left over from what was
+drawn before, not noise **[A]**. As long as that isn't known, pictures from games can only be compared to within a level.
 
 The emulation draws rows in parallel, so with DITHER_INIT 0 it starts each row of a triangle with an error made up from the
 position. Averaged over 8×8 pixels, Unreal's scenes are then 0.05 of a level off the card's (rms).
@@ -561,9 +566,22 @@ The secondary unit does nothing while the primary one is off **[H]**.
 Wrap modes: 0 wrap, 1 mirror, 2 clamp, 3 border colour (from
 *_TEXTURE_BORDER_COLOR_C) **[S]**. Mode 3 isn't "border colour everywhere outside", though: it's OpenGL's
 old GL_CLAMP **[H]**. S and T are held to 0 to 1, so nearest filtering never shows the border colour, and
-bilinear filtering blends in up to half of it at the edge, and the same half everywhere beyond.
-Mirroring happens to the coordinate before the filter looks at it. The border colour is RGBA8888 for RGB
-textures and AYUV for YUV ones. The guide also names PRIM_TEX_WRAP_S and
+bilinear filtering blends in up to half of it at the edge, and the same amount everywhere beyond. At S or T = 0
+that's 8/16. At 1 it's 7/16, as the coordinate stops just below 1 (measured with *Q* = 1).
+Mirroring happens to the coordinate before the filter looks at it.
+
+The border colour register, by texture datatype **[H]**:
+
+| Textures               | 31:24 | 23:16 | 15:8 | 7:0 |
+|------------------------|-------|-------|------|-----|
+| ARGB 8888              | A     | R     | G    | B   |
+| Y8, YUV 4:2:2 and AYUV | A     | Y     | U    | V   |
+
+That isn't the order of an AYUV texel (A, V, Y, U). The border's Y, U and V are blended with the texels' before the
+conversion to RGB, so a Y8 texture's edge is only grey if U and V are 0x80: a border of 0 turns it green. The guide has
+RGBA8888 for RGB textures and AYUV for YUV ones **[S]**. pcipoke `rage128_3d_tex.py`, `r128_tex_border`, run 20261231-131131.
+
+The guide also names PRIM_TEX_WRAP_S and
 _T fields that turn on cylindrical wrapping, without positions **[S]**.
 
 ### TEX_SIZE_PITCH_C 0x1CB8 **[8]**
@@ -629,8 +647,8 @@ result = (p·(16 − y) + q·y + 16) >> 5
 ```
 
 Texels are widened to 8 bits a channel first, by repeating their top bits, and indexed ones are looked up first.
-YUV 4:2:2 is the other way round: Y, U and V are blended, each texel with its own pair's chroma, and then converted. The 2D
-scaler does the same.
+Y8 and the YUV formats are the other way round **[H]**: Y, U and V are blended, and then converted. With 4:2:2, each texel has its own
+pair's chroma. The 2D scaler does the same with 4:2:2.
 
 1 / *Q* comes out slightly low: 1 − 2^-18 for *Q* = 1. So a coordinate exactly on a sixteenth of a texel gets the weights of the one
 before, and a texture drawn 1:1 with bilinear filtering is blurred by a sixteenth of the neighbouring texels.
