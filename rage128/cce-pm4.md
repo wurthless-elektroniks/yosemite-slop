@@ -12,8 +12,8 @@ missing **[M]**. ATI's software development guide **[S]** documents the packet
 formats, microcode loading and the ring and indirect buffers, but gives few
 register addresses or bit positions. The rest comes from drivers (X.Org/Linux
 r128 DRM, Mac OS 9 / Mac OS X, ATI's NT driver) and from what made them work
-**[D]/[A]**. The PIO modes, the microcode store and starting the CCE have been
-measured on a card **[H]**. Bus mastering hasn't.
+**[D]/[A]**. The PIO modes, the microcode store, starting the CCE and bus
+mastering have been measured on a card **[H]**.
 
 The microengine turns packets into register-and-data pairs that it pushes into
 the same 64-entry command FIFO that PIO register writes use **[S]**. So a
@@ -167,8 +167,8 @@ packets, 64 for vertex data and 64 for indirect buffers, and the guide says
 only these three work with the vertex walker (3D_RNDR_GEN_INDX_PRIM) **[S]**.
 It calls mode 15 64PIO_64VERPIO_64INDPIO.
 
-**Mac OS X runs mode 7**: PIO for the primary queue, with bus-mastered vertex
-and indirect buffers **[D]**.
+**Mac OS 9 and Mac OS X run mode 7**: PIO for the primary queue, with bus-mastered
+vertex and indirect buffers **[D]**.
 
 ## Free-entry and status registers
 
@@ -275,7 +275,11 @@ On the card **[H]**:
 - A buffer that fires another goes on to its own end first. Then the other runs.
 - With BUS_MASTER_DIS set it waits, busy, and runs once the bit is cleared.
 - INDOFF and INDSIZE written as registers, not in a packet, fire nothing (mode 7).
-- 64 KiB take 890 µs, 74 MB/s, as NOPs or as register writes (33 MHz PCI, Intel 810).
+- 64 KiB take 890 µs, 74 MB/s, as NOPs or as register writes (33 MHz PCI, Intel 810). Longer streams reach 77 to 83 MB/s. What that means for
+  games is in [3d-engine.md](3d-engine.md), "Pictures the card fetches itself".
+- **A WAIT_UNTIL holds up the engine, not the CCE.** The CCE goes on fetching and parsing behind it until the engine's command FIFO is full. NOPs never get
+  there, so 658 KB of them were fetched and gone before the wait ended.
+- The same stream draws the same picture by PIO in modes 1 and 3 and from indirect buffers in modes 3 and 7.
 
 ## Bus-master address translation
 

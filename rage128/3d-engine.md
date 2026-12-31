@@ -1026,7 +1026,7 @@ vertex in a strip. Above that the pixels count, and one to two clocks more for e
 clocks.
 
 **Whole pictures** add up from these. A copy to the screen, a Z clear and a colour clear were measured at 61 lines of 31.8 us and come to 60.7 from the
-table. Unreal's pictures of about 1 Mpixel took the card 10 to 24 ms, Nanosaur's 5 ms or less.
+table. Unreal's pictures of about 1 Mpixel took the card 10 to 27 ms, Nanosaur's 3 to 9 ms. For what the bus adds, see "Pictures the card fetches itself" below.
 
 **State changes**, with the packets Mac OS 9 sends, between textured triangles of 128 pixels (good to about 0.5 us):
 
@@ -1043,18 +1043,49 @@ table. Unreal's pictures of about 1 Mpixel took the card 10 to 24 ms, Nanosaur's
 
 - Unreal makes 300 to 400 such changes a picture, so about 1 ms.
 
+### Pictures the card fetches itself
+
+The times above are for packets sent by PIO. In a Mac the card fetches them from memory, in indirect buffers. Measured that way with pcipoke
+(`rage128_3d_dma_time.py`), on a 33 MHz PCI bus, with whole pictures captured from games in MAME and cut into the same buffers as the driver's:
+
+| Picture, 640x480                 | Uploads, KB | Whole, ms | Without uploads, ms |
+|----------------------------------|-------------|-----------|---------------------|
+| Unreal, passage in Rrajigar Mine | 513         | 21.9      | 15.4                |
+| Unreal, with a pickup message    | 384         | 15.3      | 10.4                |
+| Unreal, NyLeve's Falls           | 327         | 16.3      | 12.3                |
+| Unreal, flyby                    | 224         | 27.4      | 24.7                |
+| Unreal, Vortex Rikers            | 10          | 13.2      | 13.2                |
+| Nanosaur, five pictures          | 0           | 3.1 - 9.3 |                     |
+
+- **Texture uploads (HOSTDATA_BLT) stop the engine** until their data is there, so their time is added to the picture's. They go at about 80 MB/s, as fast as the bus does with
+  nothing else to do. That is 4.5 engine clocks a dword, against a quarter of a clock for drawing them.
+- **Everything else arrives while the engine draws** and adds nothing in these pictures: state and vertices don't wait for the bus.
+- **Vertices aren't added to the drawing. They set the least a triangle takes**, which only shows in small ones. For textured triangles that's 6 clocks a dword of new vertices by PIO
+  (the 67 clocks above are 11 dwords), and about 3 when fetched. The 3 is a fit to five Nanosaur pictures, not a direct measurement.
+- An emulator that charges uploads by their pixels alone is 20% short on the first three pictures. One that adds the vertices' time to the drawing makes Nanosaur 20 to 50% too slow.
+- AGP cards weren't measured.
+
+The Apple card can't run at 66 MHz (its PCI status says so, see [pci-and-apertures.md](pci-and-apertures.md)), so it should get no more than this in the 66 MHz slot of a Power Mac G3
+(Blue & White) or G4 "Yikes!" either **[A]**.
+
 ## Performance reference **[H]**
 
-Unreal's own frame counter on a Power Mac G4 "Yikes!" with the Apple OEM Rage 128 GL,
-Mac OS 9, RAVE renderer:
+Unreal's own frame counter on a Power Mac G4 "Yikes!" **overclocked to 450 MHz** (they shipped at 350 and 400), with the Apple OEM Rage 128 GL,
+Mac OS 9, RAVE renderer, DisableVSync on:
 
-| Scene                          | Resolution                 | Frames per second |
-|--------------------------------|----------------------------|-------------------|
-| Timedemo, average              | 320×240 doubled to 640×480 | 56–58             |
-| Looking at the sky             | 640×480                    | about 40          |
+| Scene                             | Resolution                 | Frames per second |
+|-----------------------------------|----------------------------|-------------------|
+| Timedemo, average                 | 320×240 doubled to 640×480 | 56–58             |
+| Looking at the sky                | 640×480                    | about 40          |
+| Passage in Rrajigar Mine, average | 640×480                    | 40                |
+
+The passage is the one between the start of the map (Dig.unr) and the forcefield control area.
 
 These include the CPU's share, so they are no measure of the card alone; for that see
 "Timing" above. At the sky it is the card that limits: that picture alone takes it 23 ms.
+
+**Don't tune the card's timing to these.** With the times above, MAME's 400 MHz G4 gets 50 in the passage and 72 in the timedemo. The likely reason is that its CPU
+pays nothing for memory, cache misses above all **[A]**.
 
 ## Things that look wrong but match real hardware **[H]**
 
@@ -1080,6 +1111,10 @@ where the same texels are opaque black (0x8000), drawn without it **[D]**. A car
 both the same way from the same packets **[H]**. Which version a tree gets changes from run
 to run: near trees are often black too. Perhaps it's decided by what first uses
 the texture, the trunk or the leaves.
+
+**HUD messages** ("You picked up...") fade out or fade to black depending on **HighDetailActors** in the renderer's settings. When they
+fade to black, the driver sends darker and darker vertex colours with alpha at 1 and alpha blending, which can't end in anything else **[D]**. Compare the settings before suspecting the
+blending.
 
 **The dashed lines and dots** are pixels that get a light map more than once. Ten captures of Rrajigar Mine, played back on a card, show the same
 ones as MAME, and all 3,072,000 Z values are the same **[H]**. There are two causes:

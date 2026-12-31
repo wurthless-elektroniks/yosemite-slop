@@ -219,7 +219,11 @@ Under Unreal:
 - MAG_BLEND = 5;
 - unused mip offset slots are left full of garbage;
 - masked textures use TEX_CNTL_C bit 13;
-- most world geometry is drawn with blending on and ONE/ZERO factors.
+- most world geometry is drawn with blending on and ONE/ZERO factors;
+- textures can be uploaded over and over: in some pictures the same 128x128 texture goes to the same place 12 times, before each of 12 tiny additive
+  triangles. That is 384 KB of uploads for 88 pixels, and it costs the card about 5 ms (see "Timing" in [3d-engine.md](3d-engine.md));
+- some captures wait for the raster before the copy to the screen (CRTC_GUI_TRIG_VLINE = 0, WAIT_UNTIL = 8), others don't. Probably that's Unreal's
+  DisableVSync setting, but it wasn't checked **[A]**.
 
 Under Nanosaur, the leaves are cut out by TEX_CNTL_C bit 13 on 1555 textures,
 with blending and the alpha test off.

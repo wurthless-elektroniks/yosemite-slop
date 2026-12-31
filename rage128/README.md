@@ -26,7 +26,8 @@ Claude analyzed the following to generate this:
 - Register probes of a real Apple OEM Rage 128 GL PCI card in an x86 test rig
   (pcipoke), including a replay of its Open Firmware setup captured in MAME,
   2D engine drawing on it read back from VRAM (fills, brushes, blits and
-  host data), and the CCE in PIO mode (packets, waits and flips)
+  host data), the CCE in PIO mode (packets, waits and flips) and with bus
+  mastering, and whole pictures captured from games in MAME, drawn and timed
 
 ## Introduction
 

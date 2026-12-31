@@ -509,4 +509,5 @@ expansion from memory, tiling (item 14), 24 bpp and the host data start rule
     (run 20261215-092351). ~~Z to index~~: done (20261227-173626).
 18. ~~3D timing: fill rate by texture, filter, blend and depth mode and by colour
     depth, the cost of each triangle, and what a texture or state change adds~~:
-    done (3d-engine.md, "Timing"). Lines, points and vertex buffers aren't measured.
+    done (3d-engine.md, "Timing"), lines, points and pictures fetched over PCI
+    included. Vertex buffers (0x23) and AGP cards aren't measured.
